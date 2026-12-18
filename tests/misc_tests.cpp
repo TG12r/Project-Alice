@@ -525,7 +525,9 @@ TEST_CASE("trade contracts fiscal desperation and factory machine parts", "[misc
 	state->current_scene.game_in_progress = true;
 	state->current_date = sys::date{ 100 };
 
-	// Create commodities: [0] dummy, [1] machine_parts, [2] small_arms
+	// Create commodities: [0] money (economy::money(0)), [1] grain, [2] machine_parts, [3] small_arms
+	auto cid_money = state->world.create_commodity();
+	state->world.commodity_set_money_rgo(cid_money, true);
 	auto cid_dummy = state->world.create_commodity();
 	state->world.commodity_set_name(cid_dummy, state->add_key_win1252(std::string_view("grain")));
 	state->world.commodity_set_cost(cid_dummy, 2.0f);
@@ -545,6 +547,7 @@ TEST_CASE("trade contracts fiscal desperation and factory machine parts", "[misc
 	state->world.market_resize_government_stockpile(csz);
 	state->world.nation_resize_total_stockpiles(csz);
 	state->world.nation_resize_unlocked_commodities(csz);
+	state->world.nation_resize_drawing_on_stockpiles(csz);
 
 	REQUIRE(economy::is_machine_parts_commodity(*state, cid_mp));
 	REQUIRE(!economy::is_machine_parts_commodity(*state, cid_arms));
@@ -570,6 +573,7 @@ TEST_CASE("trade contracts fiscal desperation and factory machine parts", "[misc
 	auto prov_buyer = state->world.create_province();
 	auto si_buyer = state->world.create_state_instance();
 	state->world.force_create_state_ownership(si_buyer, buyer);
+	state->world.force_create_state_control(si_buyer, buyer);
 	state->world.force_create_province_ownership(prov_buyer, buyer);
 	state->world.province_set_state_membership(prov_buyer, si_buyer);
 	auto m_buyer = state->world.create_market();
@@ -577,6 +581,7 @@ TEST_CASE("trade contracts fiscal desperation and factory machine parts", "[misc
 
 	auto si_seller = state->world.create_state_instance();
 	state->world.force_create_state_ownership(si_seller, seller);
+	state->world.force_create_state_control(si_seller, seller);
 	auto m_seller = state->world.create_market();
 	state->world.force_create_local_market(m_seller, si_seller);
 
@@ -713,4 +718,74 @@ TEST_CASE("trade contracts fiscal desperation and factory machine parts", "[misc
 	float rel_new = economy::compute_trade_relation_gain(*state, cid_arms, 10.0f, 20.0f, 1.00f, true, 10u, false);
 	float rel_long = economy::compute_trade_relation_gain(*state, cid_arms, 10.0f, 20.0f, 1.00f, true, 1200u, false);
 	REQUIRE(rel_long > rel_new * 1.5f);
+
+	// 6) State stockpile -> domestic market bridge (only injects up to deficit when drawing_on_stockpiles is enabled)
+	state->world.market_set_supply(m_buyer, cid_dummy, 10.0f);
+	state->world.market_set_demand(m_buyer, cid_dummy, 20.0f);
+	state->world.market_set_price(m_buyer, cid_dummy, 3.0f);
+	economy::add_government_stockpile(*state, buyer, m_buyer, cid_dummy, 15.0f);
+	float pre_rel_cash = state->world.nation_get_treasury(buyer);
+
+	state->world.nation_set_drawing_on_stockpiles(buyer, cid_dummy, false);
+	economy::release_stockpiles_to_domestic_markets(*state);
+	REQUIRE(state->world.market_get_supply(m_buyer, cid_dummy) == Approx(10.0f));
+	REQUIRE(state->world.nation_get_total_stockpiles(buyer, cid_dummy) == Approx(15.0f));
+
+	state->world.nation_set_drawing_on_stockpiles(buyer, cid_dummy, true);
+	economy::release_stockpiles_to_domestic_markets(*state);
+	REQUIRE(state->world.market_get_supply(m_buyer, cid_dummy) == Approx(20.0f));
+	REQUIRE(state->world.nation_get_total_stockpiles(buyer, cid_dummy) == Approx(5.0f));
+	REQUIRE(state->world.nation_get_treasury(buyer) == Approx(pre_rel_cash + 30.0f));
+
+	// 7) Cumulative daily seller export cap shared across multiple contracts
+	state->world.nation_set_treasury(isolated_other, 5000.0f);
+	auto c1 = state->world.create_trade_contract();
+	state->world.trade_contract_set_seller(c1, seller);
+	state->world.trade_contract_set_buyer(c1, buyer);
+	state->world.trade_contract_set_proposer(c1, buyer);
+	state->world.trade_contract_set_commodity(c1, cid_arms);
+	state->world.trade_contract_set_amount(c1, 30.0f);
+	state->world.trade_contract_set_price_multiplier(c1, 1.00f);
+	state->world.trade_contract_set_created_date(c1, sys::date{ 10 });
+
+	auto c2 = state->world.create_trade_contract();
+	state->world.trade_contract_set_seller(c2, seller);
+	state->world.trade_contract_set_buyer(c2, isolated_other);
+	state->world.trade_contract_set_proposer(c2, isolated_other);
+	state->world.trade_contract_set_commodity(c2, cid_arms);
+	state->world.trade_contract_set_amount(c2, 30.0f);
+	state->world.trade_contract_set_price_multiplier(c2, 1.00f);
+	state->world.trade_contract_set_created_date(c2, sys::date{ 10 });
+
+	state->world.market_set_supply(m_seller, cid_arms, 50.0f);
+	state->world.market_set_demand(m_seller, cid_arms, 10.0f); // output_cap = 40.0
+	state->world.nation_set_total_stockpiles(seller, cid_arms, 0.0f);
+	state->world.market_set_government_stockpile(m_seller, cid_arms, 0.0f);
+	economy::update_trade_contracts_daily(*state);
+	float sum_delivered = state->world.trade_contract_get_last_delivered(c1) + state->world.trade_contract_get_last_delivered(c2);
+	REQUIRE(sum_delivered == Approx(40.0f));
+	state->world.delete_trade_contract(c1);
+	state->world.delete_trade_contract(c2);
+
+	// 8) Monthly AI review cancels old (60+ days) unfavorable 0.75x contract once AI recovers fiscally
+	uint16_t monthly_day = 90;
+	while(sys::date{ monthly_day }.to_ymd(state->start_date).day != 1) {
+		++monthly_day;
+	}
+	state->current_date = sys::date{ monthly_day }; // day == 1 monthly tick, >= 90 days active
+	state->world.nation_set_treasury(seller, 100000.0f);
+	state->world.nation_set_is_bankrupt(seller, false);
+	state->world.nation_set_is_at_war(seller, false);
+	state->world.diplomatic_relation_set_value(rel_sb, -80.0f);
+	auto c_bad = state->world.create_trade_contract();
+	state->world.trade_contract_set_seller(c_bad, seller);
+	state->world.trade_contract_set_buyer(c_bad, buyer);
+	state->world.trade_contract_set_proposer(c_bad, buyer);
+	state->world.trade_contract_set_commodity(c_bad, cid_arms);
+	state->world.trade_contract_set_amount(c_bad, 10.0f);
+	state->world.trade_contract_set_price_multiplier(c_bad, 0.75f);
+	state->world.trade_contract_set_created_date(c_bad, sys::date{ 0 });
+	REQUIRE(economy::trade_contract_exists_between(*state, seller, buyer, cid_arms));
+	economy::update_trade_contracts_daily(*state);
+	REQUIRE(!economy::trade_contract_exists_between(*state, seller, buyer, cid_arms));
 }

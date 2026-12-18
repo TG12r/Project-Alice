@@ -4290,6 +4290,10 @@ void daily_update(sys::state& state, bool presimulation, float presimulation_sta
 
 	services::match_supply_and_demand(state);
 
+	if(!presimulation) {
+		economy::release_stockpiles_to_domestic_markets(state);
+	}
+
 	state.world.execute_parallel_over_market([&](auto ids) {
 		auto zones = state.world.market_get_zone_from_local_market(ids);
 		auto market_capitals = state.world.state_instance_get_capital(zones);

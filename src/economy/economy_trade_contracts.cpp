@@ -9,6 +9,7 @@
 #include "notifications.hpp"
 #include "prng.hpp"
 #include <cmath>
+#include <unordered_map>
 
 namespace economy {
 
@@ -281,6 +282,50 @@ float compute_trade_relation_gain(
 	return std::clamp(base * price_factor * duration_factor * strategic_factor, 0.5f, 10.0f);
 }
 
+static float consume_nation_government_stockpile(
+	sys::state& state,
+	dcon::nation_id nation,
+	dcon::market_id preferred_market,
+	dcon::commodity_id cid,
+	float needed
+) {
+	if(needed <= 0.001f || !nation || !cid || uint32_t(cid.index()) >= state.world.market_get_government_stockpile_size()) {
+		return 0.0f;
+	}
+	float taken = 0.0f;
+	if(preferred_market) {
+		float local = state.world.market_get_government_stockpile(preferred_market, cid);
+		if(local > 0.0001f) {
+			float t = std::min(needed - taken, local);
+			subtract_government_stockpile(state, nation, preferred_market, cid, t);
+			taken += t;
+		}
+	}
+	if(taken + 0.001f < needed) {
+		static std::vector<dcon::market_id> other_markets;
+		other_markets.clear();
+		state.world.nation_for_each_state_control(nation, [&](dcon::state_control_id sc) {
+			auto si = state.world.state_control_get_state(sc);
+			auto m = state.world.state_instance_get_market_from_local_market(si);
+			if(m && m != preferred_market && state.world.market_get_government_stockpile(m, cid) > 0.0001f) {
+				other_markets.push_back(m);
+			}
+		});
+		for(auto m : other_markets) {
+			if(taken + 0.0001f >= needed) {
+				break;
+			}
+			float local = state.world.market_get_government_stockpile(m, cid);
+			if(local > 0.0001f) {
+				float t = std::min(needed - taken, local);
+				subtract_government_stockpile(state, nation, m, cid, t);
+				taken += t;
+			}
+		}
+	}
+	return taken;
+}
+
 float execute_single_trade_delivery(
 	sys::state& state,
 	dcon::nation_id seller,
@@ -289,7 +334,8 @@ float execute_single_trade_delivery(
 	float req_amount,
 	float price_multiplier,
 	bool is_one_time,
-	bool proposer_is_buyer
+	bool proposer_is_buyer,
+	float already_exported_today
 ) {
 	if(!seller || !buyer || !cid || seller == buyer || req_amount <= 0.0f) {
 		return 0.0f;
@@ -306,7 +352,8 @@ float execute_single_trade_delivery(
 	float output_cap = is_one_time
 		? std::max(seller_bal.surplus * 2.0f, seller_bal.production)
 		: std::max(seller_bal.surplus, seller_bal.production * 0.35f);
-	float max_deliverable = std::min(req_amount, std::max(0.0f, output_cap + seller_bal.stockpile));
+	float effective_output_cap = std::max(0.0f, output_cap - std::max(0.0f, already_exported_today));
+	float max_deliverable = std::min(req_amount, std::max(0.0f, effective_output_cap + seller_bal.stockpile));
 
 	float unit_price = seller_bal.avg_price * mult;
 	if(unit_price <= 0.0f) {
@@ -332,12 +379,10 @@ float execute_single_trade_delivery(
 		add_government_stockpile(state, buyer, buyer_market, cid, delivered);
 	}
 
-	float from_stockpile = std::max(0.0f, delivered - std::max(0.0f, output_cap));
+	float from_stockpile = std::max(0.0f, delivered - effective_output_cap);
 	if(from_stockpile > 0.0f) {
 		auto seller_market = get_nation_capital_market(state, seller);
-		if(seller_market && uint32_t(cid.index()) < state.world.market_get_government_stockpile_size()) {
-			subtract_government_stockpile(state, seller, seller_market, cid, std::min(from_stockpile, seller_bal.stockpile));
-		}
+		consume_nation_government_stockpile(state, seller, seller_market, cid, from_stockpile);
 	}
 
 	if(is_one_time) {
@@ -354,7 +399,9 @@ float execute_single_trade_delivery(
 
 void update_trade_contracts_daily(sys::state& state) {
 	static std::vector<dcon::trade_contract_id> to_delete;
+	static std::unordered_map<uint64_t, float> exported_today;
 	to_delete.clear();
+	exported_today.clear();
 
 	bool is_monthly_tick = state.current_date.to_ymd(state.start_date).day == 1;
 
@@ -388,14 +435,36 @@ void update_trade_contracts_daily(sys::state& state) {
 
 		float req_amount = state.world.trade_contract_get_amount(id);
 		float mult = std::clamp(state.world.trade_contract_get_price_multiplier(id), 0.5f, 2.0f);
+		uint32_t created = state.world.trade_contract_get_created_date(id).value;
+		uint32_t days_active = (state.current_date.value > created) ? (state.current_date.value - created) : 0u;
+
+		// Monthly AI review: recovered or burdened AI cancels clearly unfavorable contracts after 60+ days
+		if(is_monthly_tick && days_active >= 60u) {
+			if(!state.world.nation_get_is_player_controlled(seller)) {
+				auto ev = evaluate_ai_trade_offer(state, seller, buyer, cid, req_amount, mult, true);
+				if(ev.total_score < -15.0f) {
+					to_delete.push_back(id);
+					return;
+				}
+			}
+			if(!state.world.nation_get_is_player_controlled(buyer)) {
+				auto ev = evaluate_ai_trade_offer(state, buyer, seller, cid, req_amount, mult, false);
+				if(ev.total_score < -15.0f) {
+					to_delete.push_back(id);
+					return;
+				}
+			}
+		}
+
 		bool proposer_is_buyer = (state.world.trade_contract_get_proposer(id) == buyer);
-		float delivered = execute_single_trade_delivery(state, seller, buyer, cid, req_amount, mult, false, proposer_is_buyer);
+		uint64_t export_key = (uint64_t(seller.index()) << 16) | uint64_t(cid.index());
+		float already_exported = exported_today[export_key];
+		float delivered = execute_single_trade_delivery(state, seller, buyer, cid, req_amount, mult, false, proposer_is_buyer, already_exported);
+		exported_today[export_key] = already_exported + delivered;
 		state.world.trade_contract_set_last_delivered(id, delivered);
 		if(delivered > 0.001f) {
 			state.world.trade_contract_set_total_delivered(id, state.world.trade_contract_get_total_delivered(id) + delivered);
 			if(is_monthly_tick && delivered > 0.1f) {
-				uint32_t created = state.world.trade_contract_get_created_date(id).value;
-				uint32_t days_active = (state.current_date.value > created) ? (state.current_date.value - created) : 0u;
 				auto s_bal = get_nation_commodity_balance(state, seller, cid);
 				float unit_price = std::max(1.0f, s_bal.avg_price * mult);
 				float gain = compute_trade_relation_gain(state, cid, delivered, unit_price, mult, proposer_is_buyer, days_active, false);
@@ -411,6 +480,91 @@ void update_trade_contracts_daily(sys::state& state) {
 	for(auto id : to_delete) {
 		state.world.delete_trade_contract(id);
 	}
+}
+
+void release_stockpiles_to_domestic_markets(sys::state& state) {
+	uint32_t num_commodities = state.world.commodity_size();
+	if(num_commodities <= 1
+	|| state.world.market_get_supply_size() < num_commodities
+	|| state.world.market_get_demand_size() < num_commodities
+	|| state.world.market_get_government_stockpile_size() < num_commodities
+	|| state.world.nation_get_total_stockpiles_size() < num_commodities
+	|| state.world.nation_get_drawing_on_stockpiles_size() < num_commodities) {
+		return;
+	}
+
+	struct deficit_market {
+		dcon::market_id market{};
+		float deficit = 0.0f;
+	};
+	static std::vector<deficit_market> deficits;
+
+	state.world.for_each_nation([&](dcon::nation_id n) {
+		if(state.world.nation_get_owned_province_count(n) == 0) {
+			return;
+		}
+		float total_revenue = 0.0f;
+		auto cap_market = get_nation_capital_market(state, n);
+
+		for(uint32_t ci = 1; ci < num_commodities; ++ci) {
+			dcon::commodity_id cid{ dcon::commodity_id::value_base_t(ci) };
+			if(state.world.commodity_get_money_rgo(cid)) {
+				continue;
+			}
+			if(!state.world.nation_get_drawing_on_stockpiles(n, cid)) {
+				continue;
+			}
+			float avail_stock = state.world.nation_get_total_stockpiles(n, cid);
+			if(avail_stock <= 0.001f) {
+				continue;
+			}
+
+			deficits.clear();
+			float total_deficit = 0.0f;
+			state.world.nation_for_each_state_control(n, [&](dcon::state_control_id sc) {
+				auto si = state.world.state_control_get_state(sc);
+				auto m = state.world.state_instance_get_market_from_local_market(si);
+				if(!m) {
+					return;
+				}
+				float sup = state.world.market_get_supply(m, cid);
+				float dem = state.world.market_get_demand(m, cid);
+				float def = dem - sup;
+				if(def > 0.001f) {
+					deficits.push_back({ m, def });
+					total_deficit += def;
+				}
+			});
+
+			if(total_deficit <= 0.001f) {
+				continue;
+			}
+
+			float scale = std::min(1.0f, avail_stock / total_deficit);
+			for(auto const& dm : deficits) {
+				float want = dm.deficit * scale;
+				if(want <= 0.001f) {
+					continue;
+				}
+				dcon::market_id pref = (state.world.market_get_government_stockpile(dm.market, cid) > 0.0001f)
+					? dm.market
+					: cap_market;
+				float taken = consume_nation_government_stockpile(state, n, pref, cid, want);
+				if(taken > 0.0001f) {
+					state.world.market_set_supply(dm.market, cid, state.world.market_get_supply(dm.market, cid) + taken);
+					float price = state.world.market_get_price(dm.market, cid);
+					if(price <= 0.0f) {
+						price = state.world.commodity_get_cost(cid);
+					}
+					total_revenue += taken * std::max(0.01f, price);
+				}
+			}
+		}
+
+		if(total_revenue > 0.0f) {
+			state.world.nation_set_treasury(n, state.world.nation_get_treasury(n) + total_revenue);
+		}
+	});
 }
 
 void generate_ai_trade_offers(sys::state& state) {

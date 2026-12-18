@@ -1356,13 +1356,27 @@ public:
 		auto com = retrieve<dcon::commodity_id>(state, parent);
 		command::change_stockpile_settings(state, state.local_player_nation, com, state.world.nation_get_stockpile_targets(state.local_player_nation, com), !state.world.nation_get_drawing_on_stockpiles(state.local_player_nation, com));
 	}
+
+	tooltip_behavior has_tooltip(sys::state& state) noexcept override {
+		return tooltip_behavior::variable_tooltip;
+	}
+
+	void update_tooltip(sys::state& state, int32_t x, int32_t y, text::columnar_layout& contents) noexcept override {
+		auto com = retrieve<dcon::commodity_id>(state, parent);
+		bool releasing = com && state.world.nation_get_drawing_on_stockpiles(state.local_player_nation, com);
+		add_raw_tooltip_line(state, contents,
+			releasing ? "Modo actual: MERCADO (abasteciendo mercado interno)" : "Modo actual: GUARDAR (uso estatal)",
+			text::text_color::gold);
+		add_raw_tooltip_line(state, contents, "Guardar: llena el stockpile para ejercito, armada y construcciones estatales.");
+		add_raw_tooltip_line(state, contents, "Mercado: inyecta diariamente stockpile al deficit de tus fabricas y POPs cobrando el precio local.", text::text_color::green);
+	}
 };
 
 class stockpile_sell_label : public simple_text_element_base {
 public:
 	void on_update(sys::state& state) noexcept override {
 		auto com = retrieve<dcon::commodity_id>(state, parent);
-		set_text(state, text::produce_simple_string(state, state.world.nation_get_drawing_on_stockpiles(state.local_player_nation, com) ? "trade_use" : "trade_fill"));
+		set_text(state, state.world.nation_get_drawing_on_stockpiles(state.local_player_nation, com) ? "Mercado" : "Guardar");
 	}
 };
 

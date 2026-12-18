@@ -70,10 +70,12 @@ float execute_single_trade_delivery(
 	float req_amount,
 	float price_multiplier,
 	bool is_one_time,
-	bool proposer_is_buyer = true
+	bool proposer_is_buyer = true,
+	float already_exported_today = 0.0f
 );
 
 void update_trade_contracts_daily(sys::state& state);
+void release_stockpiles_to_domestic_markets(sys::state& state);
 void generate_ai_trade_offers(sys::state& state);
 
 bool is_strategic_military_commodity(sys::state const& state, dcon::commodity_id cid);

@@ -112,7 +112,9 @@ La IA evalúa cuatro puntajes (**necesita puntaje total `>= +10.0` para aceptar*
    - Si intentas **venderle** a una IA desesperada a precio `>= 1.00x`, recibe hasta **`-45.0`** puntos de rechazo.
    - Una IA rica (`tesoro > 50,000`) penaliza en `-15` las ventas por debajo de `1.00x`.
 
-### Bloqueo estratégico militar y fábricas iniciales
+### Bloqueo estratégico militar, mercado interno y fábricas iniciales
+- **Puente Estado -> Mercado interno (`Mercado` / `use`)**: cada bien tiene en Trade el interruptor **Guardar** / **Mercado**. En modo **Mercado**, el Estado inyecta diariamente desde su `stockpile` únicamente la cantidad necesaria para cubrir el **déficit real** (`demanda > oferta`) de tus mercados internos para sostener fábricas y POPs, cobrando el precio local en tu tesorería (sin sobre-inyectar para evitar arbitraje).
+- **Control anti-exploit en contratos**: la producción diaria exportable de un vendedor se comparte de forma acumulada entre todos sus contratos activos del mismo bien, y los países IA revisan mensualmente (tras 60+ días) y cancelan tratos claramente desfavorables cuando cambia su situación fiscal.
 - **Bloqueo estratégico de insumos militares**: para reclutar unidades que consuman **`small_arms`**, **`artillery`**, **`ammunition`**, **`barrels`**, **`tanks`** o **`aeroplanes`**, tu país debe contar con un **proveedor accesible**:
   1. Producción doméstica o stockpile suficiente propio, **o**
   2. Un **contrato bilateral activo** para ese bien sin guerra/embargo, **o**
