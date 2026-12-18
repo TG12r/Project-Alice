@@ -1,5 +1,8 @@
 # US3. Trade
 
+> [!NOTE]
+> **Cambios en este fork (`TG12r/Project-Alice`):** además del mercado por estados/rutas comerciales, este fork incorpora **contratos bilaterales diarios semi-manuales** (`trade_contract` con multiplicadores `0.75x`–`1.50x`), **evaluación de desesperación fiscal de la IA** (propuestas cada 15 días), una interfaz con **4 pestañas y pop-up de negociación país por país**, bloqueo estratégico de insumos militares y **-50% de `machine_parts`** en fábricas iniciales. Ver [Mecánicas del fork](../es-es/mecanicas_fork.md#3-comercio-bilateral-y-desesperación-fiscal-de-la-ia).
+
 **As a Nation,**
 **I want markets associated to my states to trade goods between themselves,**
 **So that the exchange resolves natural natural supply-demand disrepancies.**

@@ -4,6 +4,12 @@
 #include "economy_stats.hpp"
 #include "economy_production.hpp"
 #include "economy_constants.hpp"
+#include "economy_trade_contracts.hpp"
+#include "economy_trade_routes.hpp"
+#include "alice_ui.hpp"
+#include "commands.hpp"
+#include "military.hpp"
+#include "nations.hpp"
 #include "gui_common_elements.hpp"
 #include "gui_element_types.hpp"
 #include "widgets/table.hpp"
@@ -19,6 +25,48 @@ struct trade_details_select_commodity {
 struct trade_details_open_window {
 	dcon::commodity_id commodity_id{};
 };
+struct signal_global_table {};
+struct signal_nation_table {};
+struct signal_trade_good_table {};
+struct signal_trade_good_markets_table {};
+struct signal_contracts_table {};
+struct signal_offers_table {};
+struct signal_open_deal_popup {
+	dcon::commodity_id cid{};
+	bool is_buy = true;
+};
+struct signal_open_dashboard {};
+struct deal_popup_params {
+	dcon::commodity_id cid{};
+	bool is_buy = true;
+	float amount = 10.0f;
+	float price_multiplier = 1.0f;
+};
+
+static std::string fmt_num1(float v) {
+	char buf[48];
+	std::snprintf(buf, sizeof(buf), "%.1f", double(v));
+	return std::string(buf);
+}
+
+static std::string fmt_mult(float v) {
+	char buf[32];
+	std::snprintf(buf, sizeof(buf), "%.2fx", double(v));
+	return std::string(buf);
+}
+
+static std::string get_nation_display_name(sys::state& state, dcon::nation_id n) {
+	if(!n) {
+		return "Desconocido";
+	}
+	return text::produce_simple_string(state, text::get_name(state, n));
+}
+
+static void add_raw_tooltip_line(sys::state& state, text::columnar_layout& contents, std::string_view str, text::text_color col = text::text_color::white) {
+	auto box = text::open_layout_box(contents, 0);
+	text::add_to_layout_box(state, contents, box, str, col);
+	text::close_layout_box(contents, box);
+}
 
 class commodity_stockpile_indicator : public image_element_base {
 public:
@@ -1414,6 +1462,94 @@ public:
 	}
 };
 
+class detail_contract_status_text : public simple_text_element_base {
+public:
+	void on_update(sys::state& state) noexcept override {
+		auto com = retrieve<dcon::commodity_id>(state, parent);
+		auto player = state.local_player_nation;
+		if(!com || !player) {
+			set_text(state, "");
+			return;
+		}
+		int32_t active_cnt = 0;
+		state.world.for_each_trade_contract([&](dcon::trade_contract_id id) {
+			if(!state.world.trade_contract_get_is_pending(id)
+			&& state.world.trade_contract_get_commodity(id) == com
+			&& (state.world.trade_contract_get_buyer(id) == player || state.world.trade_contract_get_seller(id) == player)) {
+				++active_cnt;
+			}
+		});
+		std::string msg = "Contratos activos: " + std::to_string(active_cnt) + "\n";
+		if(economy::is_strategic_military_commodity(state, com)) {
+			auto supplier = economy::find_accessible_military_supplier(state, player, com, 1.0f);
+			if(supplier) {
+				msg += "Suministro militar: OK (" + get_nation_display_name(state, supplier) + ")";
+			} else {
+				msg += "ALERTA: Sin proveedor militar!";
+			}
+		} else {
+			msg += "Acuerdos bilaterales disponibles";
+		}
+		set_text(state, msg);
+	}
+};
+
+class detail_world_market_info_text : public simple_text_element_base {
+public:
+	void on_update(sys::state& state) noexcept override {
+		auto com = retrieve<dcon::commodity_id>(state, parent);
+		auto player = state.local_player_nation;
+		if(!com || !player) {
+			set_text(state, "");
+			return;
+		}
+		auto bal = economy::get_nation_commodity_balance(state, player, com);
+		float price = state.world.commodity_get_median_price(com);
+		if(price <= 0.0f) price = bal.avg_price;
+		std::string sign = bal.surplus >= 0.0f ? "+" : "";
+		std::string msg = "Prod: " + fmt_num1(bal.production) + " | Dem: " + fmt_num1(bal.demand) + "\n";
+		msg += "Balance: " + sign + fmt_num1(bal.surplus) + " | Precio: " + text::format_money(price);
+		set_text(state, msg);
+	}
+};
+
+template<bool IsBuy>
+class negotiate_deal_button : public button_element_base {
+public:
+	void on_create(sys::state& state) noexcept override {
+		button_element_base::on_create(state);
+		set_button_text(state, IsBuy ? "Comprar / Pedir" : "Vender / Ofrecer");
+	}
+	void button_action(sys::state& state) noexcept override {
+		auto com = retrieve<dcon::commodity_id>(state, parent);
+		if(com) {
+			send(state, parent, signal_open_deal_popup{ com, IsBuy });
+		}
+	}
+};
+
+class view_producers_button : public button_element_base {
+public:
+	void on_create(sys::state& state) noexcept override {
+		button_element_base::on_create(state);
+		set_button_text(state, "Ver Productores");
+	}
+	void button_action(sys::state& state) noexcept override {
+		send(state, parent, signal_trade_good_table{});
+	}
+};
+
+class open_dashboard_button : public button_element_base {
+public:
+	void on_create(sys::state& state) noexcept override {
+		button_element_base::on_create(state);
+		set_button_text(state, "Panel Avanzado");
+	}
+	void button_action(sys::state& state) noexcept override {
+		send(state, parent, signal_open_dashboard{});
+	}
+};
+
 class trade_details_window : public window_element_base {
 	simple_text_element_base* slider_value_display = nullptr;
 
@@ -1467,6 +1603,18 @@ public:
 			return make_element_by_type<detail_domestic_production>(state, id);
 		} else if(name == "goods_need_pop_desc") {
 			return make_element_by_type<invisible_element>(state, id);
+		} else if(name == "contract_status_text") {
+			return make_element_by_type<detail_contract_status_text>(state, id);
+		} else if(name == "negotiate_buy_btn") {
+			return make_element_by_type<negotiate_deal_button<true>>(state, id);
+		} else if(name == "negotiate_sell_btn") {
+			return make_element_by_type<negotiate_deal_button<false>>(state, id);
+		} else if(name == "world_market_info_text") {
+			return make_element_by_type<detail_world_market_info_text>(state, id);
+		} else if(name == "view_producers_btn") {
+			return make_element_by_type<view_producers_button>(state, id);
+		} else if(name == "open_dashboard_btn") {
+			return make_element_by_type<open_dashboard_button>(state, id);
 		} else {
 			return nullptr;
 		}
@@ -1532,16 +1680,861 @@ public:
 	}
 };
 
-struct signal_global_table {
+class trade_contract_row_info : public simple_text_element_base {
+public:
+	void on_update(sys::state& state) noexcept override {
+		auto tc = retrieve<dcon::trade_contract_id>(state, parent);
+		auto player = state.local_player_nation;
+		if(!tc || !player) {
+			set_text(state, "");
+			return;
+		}
+		auto buyer = state.world.trade_contract_get_buyer(tc);
+		auto seller = state.world.trade_contract_get_seller(tc);
+		auto cid = state.world.trade_contract_get_commodity(tc);
+		bool is_buying = (buyer == player);
+		auto other = is_buying ? seller : buyer;
+		std::string dir = is_buying ? "[COMPRA] " : "[VENTA] ";
+		std::string good_name = text::produce_simple_string(state, state.world.commodity_get_name(cid));
+		std::string msg = dir + good_name + (is_buying ? " <- " : " -> ") + get_nation_display_name(state, other) + "\n";
+		float req_amt = state.world.trade_contract_get_amount(tc);
+		float mult = state.world.trade_contract_get_price_multiplier(tc);
+		float last_del = state.world.trade_contract_get_last_delivered(tc);
+		float tot_del = state.world.trade_contract_get_total_delivered(tc);
+		uint32_t created = state.world.trade_contract_get_created_date(tc).value;
+		uint32_t days_active = (state.current_date.value > created) ? (state.current_date.value - created) : 0u;
+		uint32_t months_active = days_active / 30u;
+		auto s_bal = economy::get_nation_commodity_balance(state, seller, cid);
+		float unit_p = std::max(1.0f, s_bal.avg_price * mult);
+		bool proposer_is_buyer = (state.world.trade_contract_get_proposer(tc) == buyer);
+		float rel_est = economy::compute_trade_relation_gain(
+			state, cid, (last_del > 0.01f ? last_del : req_amt), unit_p, mult, proposer_is_buyer, days_active, false);
+		msg += fmt_num1(req_amt) + "/d @ "
+			+ fmt_mult(mult)
+			+ " | Total: " + fmt_num1(tot_del)
+			+ " | +" + fmt_num1(rel_est) + " rel/m (" + std::to_string(months_active) + "m)";
+		set_text(state, msg);
+	}
 };
-struct signal_nation_table {
+
+class trade_contract_cancel_btn : public button_element_base {
+public:
+	void on_create(sys::state& state) noexcept override {
+		button_element_base::on_create(state);
+		set_button_text(state, "Cancelar");
+	}
+	void button_action(sys::state& state) noexcept override {
+		auto tc = retrieve<dcon::trade_contract_id>(state, parent);
+		if(tc && state.local_player_nation) {
+			command::cancel_trade_contract(state, state.local_player_nation, tc);
+		}
+	}
 };
-struct signal_trade_good_table {
+
+class trade_contract_row : public listbox_row_element_base<dcon::trade_contract_id> {
+public:
+	std::unique_ptr<element_base> make_child(sys::state& state, std::string_view name, dcon::gui_def_id id) noexcept override {
+		if(name == "row_good_icon") {
+			return make_element_by_type<commodity_image>(state, id);
+		} else if(name == "row_info") {
+			return make_element_by_type<trade_contract_row_info>(state, id);
+		} else if(name == "row_cancel_btn") {
+			return make_element_by_type<trade_contract_cancel_btn>(state, id);
+		}
+		return nullptr;
+	}
+	message_result get(sys::state& state, Cyto::Any& payload) noexcept override {
+		if(payload.holds_type<dcon::commodity_id>()) {
+			payload.emplace<dcon::commodity_id>(content ? state.world.trade_contract_get_commodity(content) : dcon::commodity_id{});
+			return message_result::consumed;
+		}
+		return listbox_row_element_base<dcon::trade_contract_id>::get(state, payload);
+	}
 };
-struct signal_trade_good_markets_table {
+
+class contracts_active_listbox : public listbox_element_base<trade_contract_row, dcon::trade_contract_id> {
+protected:
+	std::string_view get_row_element_name() override {
+		return "alice_trade_contract_row";
+	}
+public:
+	void on_update(sys::state& state) noexcept override {
+		row_contents.clear();
+		auto player = state.local_player_nation;
+		if(player) {
+			state.world.for_each_trade_contract([&](dcon::trade_contract_id id) {
+				if(!state.world.trade_contract_get_is_pending(id)
+				&& (state.world.trade_contract_get_buyer(id) == player || state.world.trade_contract_get_seller(id) == player)) {
+					row_contents.push_back(id);
+				}
+			});
+		}
+		update(state);
+	}
+};
+
+class contracts_active_window_t : public window_element_base {
+public:
+	std::unique_ptr<element_base> make_child(sys::state& state, std::string_view name, dcon::gui_def_id id) noexcept override {
+		if(name == "contracts_header") {
+			auto ptr = make_element_by_type<simple_text_element_base>(state, id);
+			ptr->set_text(state, "Contratos Comerciales Activos");
+			return ptr;
+		} else if(name == "contracts_col_labels") {
+			auto ptr = make_element_by_type<simple_text_element_base>(state, id);
+			ptr->set_text(state, "Tipo / Bien / Socio / Cantidad / Precio / Entregado");
+			return ptr;
+		} else if(name == "contracts_listbox") {
+			return make_element_by_type<contracts_active_listbox>(state, id);
+		}
+		return nullptr;
+	}
+};
+
+class trade_offer_row_info : public simple_text_element_base {
+public:
+	void on_update(sys::state& state) noexcept override {
+		auto tc = retrieve<dcon::trade_contract_id>(state, parent);
+		auto player = state.local_player_nation;
+		if(!tc || !player) {
+			set_text(state, "");
+			return;
+		}
+		auto buyer = state.world.trade_contract_get_buyer(tc);
+		auto seller = state.world.trade_contract_get_seller(tc);
+		auto proposer = state.world.trade_contract_get_proposer(tc);
+		auto cid = state.world.trade_contract_get_commodity(tc);
+		auto other = (buyer == player) ? seller : buyer;
+		std::string good_name = text::produce_simple_string(state, state.world.commodity_get_name(cid));
+		std::string msg;
+		std::string mode_tag = state.world.trade_contract_get_is_one_time(tc) ? "[1 VEZ] " : "";
+		if(proposer != player) {
+			std::string role = (seller == other) ? "Te vende " : "Quiere comprarte ";
+			msg = mode_tag + "De " + get_nation_display_name(state, other) + ": " + role + good_name + "\n";
+		} else {
+			std::string role = (buyer == player) ? "Pides comprar " : "Ofreces vender ";
+			msg = mode_tag + "A " + get_nation_display_name(state, other) + ": " + role + good_name + " (Pendiente)\n";
+		}
+		std::string unit_lbl = state.world.trade_contract_get_is_one_time(tc) ? " uds @ " : "/dia @ ";
+		msg += fmt_num1(state.world.trade_contract_get_amount(tc)) + unit_lbl
+			+ fmt_mult(state.world.trade_contract_get_price_multiplier(tc));
+		set_text(state, msg);
+	}
+};
+
+class trade_offer_accept_btn : public button_element_base {
+public:
+	void on_create(sys::state& state) noexcept override {
+		button_element_base::on_create(state);
+		set_button_text(state, "Aceptar");
+	}
+	void on_update(sys::state& state) noexcept override {
+		auto tc = retrieve<dcon::trade_contract_id>(state, parent);
+		bool can_acc = tc && state.local_player_nation && state.world.trade_contract_get_proposer(tc) != state.local_player_nation;
+		disabled = !can_acc;
+		set_visible(state, can_acc);
+	}
+	void button_action(sys::state& state) noexcept override {
+		auto tc = retrieve<dcon::trade_contract_id>(state, parent);
+		if(tc && state.local_player_nation) {
+			command::respond_trade_contract(state, state.local_player_nation, tc, true);
+		}
+	}
+};
+
+class trade_offer_reject_btn : public button_element_base {
+public:
+	void on_update(sys::state& state) noexcept override {
+		auto tc = retrieve<dcon::trade_contract_id>(state, parent);
+		if(tc && state.world.trade_contract_get_proposer(tc) == state.local_player_nation) {
+			set_button_text(state, "Retirar");
+		} else {
+			set_button_text(state, "Rechazar");
+		}
+	}
+	void button_action(sys::state& state) noexcept override {
+		auto tc = retrieve<dcon::trade_contract_id>(state, parent);
+		auto player = state.local_player_nation;
+		if(!tc || !player) return;
+		if(state.world.trade_contract_get_proposer(tc) == player) {
+			command::cancel_trade_contract(state, player, tc);
+		} else {
+			command::respond_trade_contract(state, player, tc, false);
+		}
+	}
+};
+
+class trade_offer_row : public listbox_row_element_base<dcon::trade_contract_id> {
+public:
+	std::unique_ptr<element_base> make_child(sys::state& state, std::string_view name, dcon::gui_def_id id) noexcept override {
+		if(name == "row_good_icon") {
+			return make_element_by_type<commodity_image>(state, id);
+		} else if(name == "row_info") {
+			return make_element_by_type<trade_offer_row_info>(state, id);
+		} else if(name == "row_accept_btn") {
+			return make_element_by_type<trade_offer_accept_btn>(state, id);
+		} else if(name == "row_reject_btn") {
+			return make_element_by_type<trade_offer_reject_btn>(state, id);
+		}
+		return nullptr;
+	}
+	message_result get(sys::state& state, Cyto::Any& payload) noexcept override {
+		if(payload.holds_type<dcon::commodity_id>()) {
+			payload.emplace<dcon::commodity_id>(content ? state.world.trade_contract_get_commodity(content) : dcon::commodity_id{});
+			return message_result::consumed;
+		}
+		return listbox_row_element_base<dcon::trade_contract_id>::get(state, payload);
+	}
+};
+
+class contracts_pending_listbox : public listbox_element_base<trade_offer_row, dcon::trade_contract_id> {
+protected:
+	std::string_view get_row_element_name() override {
+		return "alice_trade_offer_row";
+	}
+public:
+	void on_update(sys::state& state) noexcept override {
+		row_contents.clear();
+		auto player = state.local_player_nation;
+		if(player) {
+			state.world.for_each_trade_contract([&](dcon::trade_contract_id id) {
+				if(state.world.trade_contract_get_is_pending(id)
+				&& (state.world.trade_contract_get_buyer(id) == player || state.world.trade_contract_get_seller(id) == player)) {
+					row_contents.push_back(id);
+				}
+			});
+		}
+		update(state);
+	}
+};
+
+class contracts_pending_window_t : public window_element_base {
+public:
+	std::unique_ptr<element_base> make_child(sys::state& state, std::string_view name, dcon::gui_def_id id) noexcept override {
+		if(name == "offers_header") {
+			auto ptr = make_element_by_type<simple_text_element_base>(state, id);
+			ptr->set_text(state, "Ofertas Bilaterales Pendientes");
+			return ptr;
+		} else if(name == "offers_col_labels") {
+			auto ptr = make_element_by_type<simple_text_element_base>(state, id);
+			ptr->set_text(state, "Pais / Propuesta / Bien / Cantidad / Precio");
+			return ptr;
+		} else if(name == "offers_listbox") {
+			return make_element_by_type<contracts_pending_listbox>(state, id);
+		}
+		return nullptr;
+	}
+};
+
+struct signal_deal_set_mode {
+	bool is_buy = true;
+};
+struct signal_deal_add_qty {
+	float delta = 0.0f;
+};
+struct signal_deal_set_mult {
+	float mult = 1.0f;
+};
+struct signal_deal_select_partner {
+	dcon::nation_id nid{};
+};
+struct signal_deal_send_proposal {};
+struct signal_deal_send_onetime {};
+
+static void populate_partner_deal_tooltip(
+	sys::state& state,
+	ui::element_base* container,
+	text::columnar_layout& contents,
+	dcon::nation_id const& n,
+	std::string /*fallback*/
+) {
+	auto params = retrieve<deal_popup_params>(state, container);
+	auto player = state.local_player_nation;
+	if(!n || !player || !params.cid) return;
+
+	add_raw_tooltip_line(state, contents, get_nation_display_name(state, n), text::text_color::gold);
+	auto bal = economy::get_nation_commodity_balance(state, n, params.cid);
+	add_raw_tooltip_line(state, contents,
+		"Prod: " + fmt_num1(bal.production)
+		+ " | Dem: " + fmt_num1(bal.demand)
+		+ " | Stock: " + fmt_num1(bal.stockpile));
+
+	if(state.world.nation_get_is_player_controlled(n)) {
+		add_raw_tooltip_line(state, contents, "Jugador humano: recibira la propuesta en su pestana Ofertas.", text::text_color::white);
+		return;
+	}
+	auto ev = economy::evaluate_ai_trade_offer(state, n, player, params.cid, params.amount, params.price_multiplier, params.is_buy);
+	auto fs = economy::get_nation_fiscal_status(state, n);
+	if(ev.blocked_by_war_or_embargo) {
+		add_raw_tooltip_line(state, contents, "Bloqueado por guerra o embargo.", text::text_color::red);
+		return;
+	}
+	add_raw_tooltip_line(state, contents,
+		std::string("Decision IA: ") + (ev.accepts ? "ACEPTA" : "RECHAZA") + " (Total " + fmt_num1(ev.total_score) + " / min +10.0)",
+		ev.accepts ? text::text_color::green : text::text_color::red);
+	add_raw_tooltip_line(state, contents, "  Relacion y alianzas: " + fmt_num1(ev.relation_score));
+	add_raw_tooltip_line(state, contents, "  Oferta / Demanda: " + fmt_num1(ev.supply_score));
+	add_raw_tooltip_line(state, contents, "  Precio (" + fmt_mult(params.price_multiplier) + "): " + fmt_num1(ev.price_score));
+	add_raw_tooltip_line(state, contents, "  Situacion Fiscal: " + fmt_num1(ev.fiscal_score), text::text_color::yellow);
+	add_raw_tooltip_line(state, contents, "Tesoro: " + text::format_money(fs.treasury) + " | Deuda: " + text::format_money(fs.total_debt));
+	add_raw_tooltip_line(state, contents,
+		"Desesperacion fiscal: " + std::to_string(int32_t(std::round(fs.desperation * 100.0f))) + "%"
+		+ (fs.is_at_war ? " | En guerra" : "")
+		+ (fs.is_bankrupt ? " | BANCARROTA" : ""));
+}
+
+static std::string partner_fiscal_short_label(economy::fiscal_status const& fs) {
+	if(fs.is_bankrupt) return "Quiebra";
+	if(fs.desperation >= 0.55f) return "Desesp.";
+	if(fs.desperation >= 0.25f) return "Necesit.";
+	if(fs.treasury > 50000.0f) return "Rico";
+	return "Normal";
+}
+
+static table::column<dcon::nation_id> deal_col_nation = {
+	.sortable = true,
+	.header = "Pais",
+	.compare = [](sys::state& state, element_base* container, dcon::nation_id a, dcon::nation_id b) {
+		auto av = text::produce_simple_string(state, text::get_name(state, a));
+		auto bv = text::produce_simple_string(state, text::get_name(state, b));
+		if(av != bv) return av < bv;
+		return a.index() < b.index();
+	},
+	.view = [](sys::state& state, element_base* container, dcon::nation_id id) {
+		auto niid = state.world.nation_get_identity_from_identity_holder(id);
+		auto ii = state.world.national_identity_get_identifying_int(niid);
+		auto tag = nations::int_to_tag(ii);
+		return "@" + tag + text::produce_simple_string(state, text::get_name(state, id));
+	},
+	.update_tooltip = populate_partner_deal_tooltip,
+	.cell_definition_string = "deal_cell_nation",
+	.header_definition_string = "deal_cell_nation",
+	.has_tooltip = true
+};
+
+static table::column<dcon::nation_id> deal_col_prod_dem = {
+	.sortable = true,
+	.header = "Prod/Dem",
+	.compare = [](sys::state& state, element_base* container, dcon::nation_id a, dcon::nation_id b) {
+		auto params = retrieve<deal_popup_params>(state, container);
+		auto ba = economy::get_nation_commodity_balance(state, a, params.cid);
+		auto bb = economy::get_nation_commodity_balance(state, b, params.cid);
+		float av = params.is_buy ? ba.production : ba.demand;
+		float bv = params.is_buy ? bb.production : bb.demand;
+		if(av != bv) return av > bv;
+		return a.index() < b.index();
+	},
+	.view = [](sys::state& state, element_base* container, dcon::nation_id id) {
+		auto params = retrieve<deal_popup_params>(state, container);
+		auto bal = economy::get_nation_commodity_balance(state, id, params.cid);
+		return text::format_float(params.is_buy ? bal.production : bal.demand, 1);
+	},
+	.update_tooltip = populate_partner_deal_tooltip,
+	.cell_definition_string = "deal_cell_num",
+	.header_definition_string = "deal_cell_num",
+	.has_tooltip = true
+};
+
+static table::column<dcon::nation_id> deal_col_balance = {
+	.sortable = true,
+	.header = "Balance",
+	.compare = [](sys::state& state, element_base* container, dcon::nation_id a, dcon::nation_id b) {
+		auto params = retrieve<deal_popup_params>(state, container);
+		auto ba = economy::get_nation_commodity_balance(state, a, params.cid);
+		auto bb = economy::get_nation_commodity_balance(state, b, params.cid);
+		float av = params.is_buy ? ba.surplus : std::max(0.0f, ba.demand - ba.production);
+		float bv = params.is_buy ? bb.surplus : std::max(0.0f, bb.demand - bb.production);
+		if(av != bv) return av > bv;
+		return a.index() < b.index();
+	},
+	.view = [](sys::state& state, element_base* container, dcon::nation_id id) {
+		auto params = retrieve<deal_popup_params>(state, container);
+		auto bal = economy::get_nation_commodity_balance(state, id, params.cid);
+		if(params.is_buy) {
+			return (bal.surplus >= 0.0f ? "+" : "") + text::format_float(bal.surplus, 1);
+		}
+		float def = std::max(0.0f, bal.demand - bal.production);
+		return text::format_float(def, 1);
+	},
+	.update_tooltip = populate_partner_deal_tooltip,
+	.cell_definition_string = "deal_cell_num",
+	.header_definition_string = "deal_cell_num",
+	.has_tooltip = true
+};
+
+static table::column<dcon::nation_id> deal_col_stock = {
+	.sortable = true,
+	.header = "Stock",
+	.compare = [](sys::state& state, element_base* container, dcon::nation_id a, dcon::nation_id b) {
+		auto params = retrieve<deal_popup_params>(state, container);
+		float av = economy::get_nation_commodity_balance(state, a, params.cid).stockpile;
+		float bv = economy::get_nation_commodity_balance(state, b, params.cid).stockpile;
+		if(av != bv) return av > bv;
+		return a.index() < b.index();
+	},
+	.view = [](sys::state& state, element_base* container, dcon::nation_id id) {
+		auto params = retrieve<deal_popup_params>(state, container);
+		return text::format_float(economy::get_nation_commodity_balance(state, id, params.cid).stockpile, 1);
+	},
+	.update_tooltip = populate_partner_deal_tooltip,
+	.cell_definition_string = "deal_cell_num",
+	.header_definition_string = "deal_cell_num",
+	.has_tooltip = true
+};
+
+static table::column<dcon::nation_id> deal_col_rel = {
+	.sortable = true,
+	.header = "Rel",
+	.compare = [](sys::state& state, element_base* container, dcon::nation_id a, dcon::nation_id b) {
+		auto player = state.local_player_nation;
+		auto ra = state.world.get_diplomatic_relation_by_diplomatic_pair(a, player);
+		auto rb = state.world.get_diplomatic_relation_by_diplomatic_pair(b, player);
+		float av = ra ? state.world.diplomatic_relation_get_value(ra) : 0.0f;
+		float bv = rb ? state.world.diplomatic_relation_get_value(rb) : 0.0f;
+		if(av != bv) return av > bv;
+		return a.index() < b.index();
+	},
+	.view = [](sys::state& state, element_base* container, dcon::nation_id id) {
+		auto player = state.local_player_nation;
+		auto r = state.world.get_diplomatic_relation_by_diplomatic_pair(id, player);
+		int32_t rel = r ? int32_t(std::round(state.world.diplomatic_relation_get_value(r))) : 0;
+		return (rel >= 0 ? "+" : "") + std::to_string(rel);
+	},
+	.update_tooltip = populate_partner_deal_tooltip,
+	.cell_definition_string = "deal_cell_rel",
+	.header_definition_string = "deal_cell_rel",
+	.has_tooltip = true
+};
+
+static table::column<dcon::nation_id> deal_col_fiscal = {
+	.sortable = true,
+	.header = "Fiscal",
+	.compare = [](sys::state& state, element_base* container, dcon::nation_id a, dcon::nation_id b) {
+		auto fa = economy::get_nation_fiscal_status(state, a);
+		auto fb = economy::get_nation_fiscal_status(state, b);
+		if(fa.desperation != fb.desperation) return fa.desperation > fb.desperation;
+		return a.index() < b.index();
+	},
+	.view = [](sys::state& state, element_base* container, dcon::nation_id id) {
+		auto fs = economy::get_nation_fiscal_status(state, id);
+		return partner_fiscal_short_label(fs);
+	},
+	.update_tooltip = populate_partner_deal_tooltip,
+	.cell_definition_string = "deal_cell_fiscal",
+	.header_definition_string = "deal_cell_fiscal",
+	.has_tooltip = true
+};
+
+static table::column<dcon::nation_id> deal_col_decision = {
+	.sortable = true,
+	.header = "Decision",
+	.compare = [](sys::state& state, element_base* container, dcon::nation_id a, dcon::nation_id b) {
+		auto params = retrieve<deal_popup_params>(state, container);
+		auto player = state.local_player_nation;
+		auto ea = economy::evaluate_ai_trade_offer(state, a, player, params.cid, params.amount, params.price_multiplier, params.is_buy);
+		auto eb = economy::evaluate_ai_trade_offer(state, b, player, params.cid, params.amount, params.price_multiplier, params.is_buy);
+		if(ea.total_score != eb.total_score) return ea.total_score > eb.total_score;
+		return a.index() < b.index();
+	},
+	.view = [](sys::state& state, element_base* container, dcon::nation_id id) {
+		auto params = retrieve<deal_popup_params>(state, container);
+		auto player = state.local_player_nation;
+		auto seller = params.is_buy ? id : player;
+		auto buyer = params.is_buy ? player : id;
+		if(economy::trade_contract_exists_between(state, seller, buyer, params.cid)) {
+			return std::string("Activo");
+		}
+		if(military::are_at_war(state, id, player) || economy::embargo_exists(state, id, player).combined) {
+			return std::string("Bloqueado");
+		}
+		if(state.world.nation_get_is_player_controlled(id)) {
+			return std::string("Jugador");
+		}
+		auto ev = economy::evaluate_ai_trade_offer(state, id, player, params.cid, params.amount, params.price_multiplier, params.is_buy);
+		return std::string(ev.accepts ? "Acepta" : "Rechaza");
+	},
+	.update_tooltip = populate_partner_deal_tooltip,
+	.cell_definition_string = "deal_cell_status",
+	.header_definition_string = "deal_cell_status",
+	.has_tooltip = true
+};
+
+template<bool IsBuy>
+class deal_mode_btn : public button_element_base {
+public:
+	void on_update(sys::state& state) noexcept override {
+		auto params = retrieve<deal_popup_params>(state, parent);
+		bool active = (params.is_buy == IsBuy);
+		set_button_text(state, IsBuy ? (active ? "[Comprar]" : "Comprar") : (active ? "[Vender]" : "Vender"));
+	}
+	void button_action(sys::state& state) noexcept override {
+		send(state, parent, signal_deal_set_mode{ IsBuy });
+	}
+};
+
+template<int32_t Delta>
+class deal_qty_btn : public button_element_base {
+public:
+	void button_action(sys::state& state) noexcept override {
+		send(state, parent, signal_deal_add_qty{ float(Delta) });
+	}
+};
+
+template<int32_t MultPct>
+class deal_mult_btn : public button_element_base {
+public:
+	void on_update(sys::state& state) noexcept override {
+		auto params = retrieve<deal_popup_params>(state, parent);
+		float target = float(MultPct) / 100.0f;
+		bool active = std::abs(params.price_multiplier - target) < 0.01f;
+		std::string lbl = fmt_mult(target);
+		set_button_text(state, active ? ("[" + lbl + "]") : lbl);
+	}
+	void button_action(sys::state& state) noexcept override {
+		send(state, parent, signal_deal_set_mult{ float(MultPct) / 100.0f });
+	}
+};
+
+class deal_world_market_btn : public button_element_base {
+public:
+	void on_create(sys::state& state) noexcept override {
+		button_element_base::on_create(state);
+		set_button_text(state, "Mercado Mundial");
+	}
+	void button_action(sys::state& state) noexcept override {
+		auto params = retrieve<deal_popup_params>(state, parent);
+		auto player = state.local_player_nation;
+		if(!player || !params.cid) return;
+		if(params.is_buy) {
+			float cur_target = state.world.nation_get_stockpile_targets(player, params.cid);
+			float new_target = std::max(params.amount, cur_target + params.amount);
+			command::change_stockpile_settings(state, player, params.cid, new_target, false);
+		} else {
+			command::change_stockpile_settings(state, player, params.cid, 0.0f, true);
+		}
+	}
+	tooltip_behavior has_tooltip(sys::state& state) noexcept override {
+		return tooltip_behavior::variable_tooltip;
+	}
+	void update_tooltip(sys::state& state, int32_t x, int32_t y, text::columnar_layout& contents) noexcept override {
+		add_raw_tooltip_line(state, contents, "Operar en Mercado Mundial (reserva estatal).", text::text_color::gold);
+		add_raw_tooltip_line(state, contents, "Comprar: aumenta la meta de reserva estatal. Vender: libera reserva al mercado.");
+		add_raw_tooltip_line(state, contents, "Nota: bienes militares estrategicos aun requieren un proveedor accesible.", text::text_color::yellow);
+	}
+};
+
+class deal_send_onetime_btn : public button_element_base {
+public:
+	void on_update(sys::state& state) noexcept override {
+		auto partner = retrieve<dcon::nation_id>(state, parent);
+		auto params = retrieve<deal_popup_params>(state, parent);
+		auto player = state.local_player_nation;
+		if(!partner || partner == player || !params.cid || !player) {
+			disabled = true;
+			set_button_text(state, params.is_buy ? "Comprar 1 vez" : "Vender 1 vez");
+			return;
+		}
+		if(military::are_at_war(state, partner, player) || economy::embargo_exists(state, partner, player).combined) {
+			disabled = true;
+			set_button_text(state, "Bloqueado");
+			return;
+		}
+		disabled = false;
+		set_button_text(state, params.is_buy ? "Comprar 1 vez" : "Vender 1 vez");
+	}
+	void button_action(sys::state& state) noexcept override {
+		send(state, parent, signal_deal_send_onetime{});
+	}
+	tooltip_behavior has_tooltip(sys::state& state) noexcept override {
+		return tooltip_behavior::variable_tooltip;
+	}
+	void update_tooltip(sys::state& state, int32_t x, int32_t y, text::columnar_layout& contents) noexcept override {
+		auto partner = retrieve<dcon::nation_id>(state, parent);
+		auto params = retrieve<deal_popup_params>(state, parent);
+		add_raw_tooltip_line(state, contents, "Transaccion unica (una sola vez, sin contrato diario).", text::text_color::gold);
+		add_raw_tooltip_line(state, contents, "Si la IA acepta, el intercambio de dinero y bien ocurre al instante.");
+		add_raw_tooltip_line(state, contents, "Si es jugador humano MP, la oferta unica llega a su pestana Ofertas.");
+		if(params.cid) {
+			auto player = state.local_player_nation;
+			auto seller = params.is_buy ? (partner ? partner : player) : player;
+			float base_p = seller ? economy::get_nation_commodity_balance(state, seller, params.cid).avg_price : state.world.commodity_get_median_price(params.cid);
+			if(base_p <= 0.0f) base_p = std::max(1.0f, state.world.commodity_get_cost(params.cid));
+			float unit_p = base_p * params.price_multiplier;
+			float est_rel = economy::compute_trade_relation_gain(state, params.cid, params.amount, unit_p, params.price_multiplier, params.is_buy, 0u, true);
+			add_raw_tooltip_line(state, contents, "Relacion estimada al completar: +" + fmt_num1(est_rel) + " (segun cantidad y precio)", text::text_color::green);
+		}
+	}
+};
+
+class deal_send_proposal_btn : public button_element_base {
+public:
+	void on_update(sys::state& state) noexcept override {
+		auto partner = retrieve<dcon::nation_id>(state, parent);
+		auto params = retrieve<deal_popup_params>(state, parent);
+		auto player = state.local_player_nation;
+		if(!partner || partner == player || !params.cid || !player) {
+			disabled = true;
+			set_button_text(state, "Elige pais");
+			return;
+		}
+		auto seller = params.is_buy ? partner : player;
+		auto buyer = params.is_buy ? player : partner;
+		if(economy::trade_contract_exists_between(state, seller, buyer, params.cid)) {
+			disabled = true;
+			set_button_text(state, "Ya Activo");
+			return;
+		}
+		if(military::are_at_war(state, partner, player) || economy::embargo_exists(state, partner, player).combined) {
+			disabled = true;
+			set_button_text(state, "Bloqueado");
+			return;
+		}
+		disabled = false;
+		set_button_text(state, params.is_buy ? "Pedir Diario" : "Ofrecer Diario");
+	}
+	void button_action(sys::state& state) noexcept override {
+		send(state, parent, signal_deal_send_proposal{});
+	}
+	tooltip_behavior has_tooltip(sys::state& state) noexcept override {
+		return tooltip_behavior::variable_tooltip;
+	}
+	void update_tooltip(sys::state& state, int32_t x, int32_t y, text::columnar_layout& contents) noexcept override {
+		auto partner = retrieve<dcon::nation_id>(state, parent);
+		auto params = retrieve<deal_popup_params>(state, parent);
+		add_raw_tooltip_line(state, contents, "Contrato diario recurrente entre paises.", text::text_color::gold);
+		if(params.cid) {
+			auto player = state.local_player_nation;
+			auto seller = params.is_buy ? (partner ? partner : player) : player;
+			float base_p = seller ? economy::get_nation_commodity_balance(state, seller, params.cid).avg_price : state.world.commodity_get_median_price(params.cid);
+			if(base_p <= 0.0f) base_p = std::max(1.0f, state.world.commodity_get_cost(params.cid));
+			float unit_p = base_p * params.price_multiplier;
+			float est_m0 = economy::compute_trade_relation_gain(state, params.cid, params.amount, unit_p, params.price_multiplier, params.is_buy, 0u, false);
+			float est_3y = economy::compute_trade_relation_gain(state, params.cid, params.amount, unit_p, params.price_multiplier, params.is_buy, 1100u, false);
+			add_raw_tooltip_line(state, contents,
+				"Relacion estimada: +" + fmt_num1(est_m0) + "/mes inicial (hasta +" + fmt_num1(est_3y) + "/mes a los 3+ anos)",
+				text::text_color::green);
+		}
+	}
+};
+
+class trade_deal_popup : public window_element_base {
+public:
+	deal_popup_params params{};
+	dcon::nation_id selected_partner{};
+	simple_text_element_base* title_txt = nullptr;
+	simple_text_element_base* qty_txt = nullptr;
+	simple_text_element_base* est_cost_txt = nullptr;
+	simple_text_element_base* selected_partner_txt = nullptr;
+	table::display<dcon::nation_id>* partner_table = nullptr;
+
+	void open_for(sys::state& state, dcon::commodity_id c, bool is_buy) {
+		params.cid = c;
+		params.is_buy = is_buy;
+		params.amount = 10.0f;
+		params.price_multiplier = 1.0f;
+		selected_partner = dcon::nation_id{};
+		set_visible(state, true);
+		if(parent) {
+			parent->move_child_to_front(this);
+		}
+		impl_on_update(state);
+	}
+
+	void on_update(sys::state& state) noexcept override {
+		if(partner_table && params.cid) {
+			auto player = state.local_player_nation;
+			partner_table->content.data.clear();
+			bool still_valid = false;
+			for(auto n : state.world.in_nation) {
+				if(n.id == player || n.get_owned_province_count() == 0) {
+					continue;
+				}
+				auto bal = economy::get_nation_commodity_balance(state, n.id, params.cid);
+				if(params.is_buy) {
+					if(bal.production > 0.01f || bal.stockpile > 0.5f) {
+						partner_table->content.data.push_back(n.id);
+						if(n.id == selected_partner) still_valid = true;
+					}
+				} else {
+					if(bal.demand > 0.01f) {
+						partner_table->content.data.push_back(n.id);
+						if(n.id == selected_partner) still_valid = true;
+					}
+				}
+			}
+			if(!still_valid) {
+				selected_partner = dcon::nation_id{};
+			}
+		}
+
+		window_element_base::on_update(state);
+		if(!params.cid) return;
+		std::string good = text::produce_simple_string(state, state.world.commodity_get_name(params.cid));
+		if(title_txt) {
+			title_txt->set_text(state, (params.is_buy ? "Negociar Compra: " : "Negociar Venta: ") + good);
+		}
+		if(qty_txt) {
+			qty_txt->set_text(state, "Cant: " + std::to_string(int32_t(std::round(params.amount))) + "/dia");
+		}
+		if(est_cost_txt) {
+			float p = state.world.commodity_get_median_price(params.cid);
+			if(p <= 0.0f) p = std::max(1.0f, state.world.commodity_get_cost(params.cid));
+			float unit_p = p * params.price_multiplier;
+			float day_total = unit_p * params.amount;
+			est_cost_txt->set_text(state, "Precio: " + text::format_money(unit_p) + "/u | Total: " + text::format_money(day_total) + "/dia");
+		}
+		if(selected_partner_txt) {
+			auto player = state.local_player_nation;
+			if(!selected_partner || !player) {
+				selected_partner_txt->set_text(state, "Haz clic en una fila de la tabla para seleccionar un pais...");
+			} else {
+				std::string pname = get_nation_display_name(state, selected_partner);
+				if(state.world.nation_get_is_player_controlled(selected_partner)) {
+					selected_partner_txt->set_text(state, "Seleccionado: " + pname + "\nJugador humano (recibira la propuesta en Ofertas)");
+				} else {
+					auto ev = economy::evaluate_ai_trade_offer(state, selected_partner, player, params.cid, params.amount, params.price_multiplier, params.is_buy);
+					auto fs = economy::get_nation_fiscal_status(state, selected_partner);
+					std::string dec = ev.blocked_by_war_or_embargo ? "BLOQUEADO" : (ev.accepts ? "ACEPTA" : "RECHAZA");
+					selected_partner_txt->set_text(state,
+						"Seleccionado: " + pname + " | IA: " + dec + " (" + fmt_num1(ev.total_score) + " pts)\n"
+						+ "Fiscal: " + partner_fiscal_short_label(fs) + " (" + std::to_string(int32_t(std::round(fs.desperation * 100.0f)))
+						+ "% desesp.) | Tesoro: " + text::format_money(fs.treasury));
+				}
+			}
+		}
+	}
+
+	std::unique_ptr<element_base> make_child(sys::state& state, std::string_view name, dcon::gui_def_id id) noexcept override {
+		if(name == "popup_bg") {
+			return make_element_by_type<image_element_base>(state, id);
+		} else if(name == "close_button") {
+			return make_element_by_type<generic_close_button>(state, id);
+		} else if(name == "popup_good_icon") {
+			return make_element_by_type<commodity_image>(state, id);
+		} else if(name == "popup_title") {
+			auto ptr = make_element_by_type<simple_text_element_base>(state, id);
+			title_txt = ptr.get();
+			return ptr;
+		} else if(name == "mode_buy_btn") {
+			return make_element_by_type<deal_mode_btn<true>>(state, id);
+		} else if(name == "mode_sell_btn") {
+			return make_element_by_type<deal_mode_btn<false>>(state, id);
+		} else if(name == "world_market_btn") {
+			return make_element_by_type<deal_world_market_btn>(state, id);
+		} else if(name == "qty_m5") {
+			return make_element_by_type<deal_qty_btn<-5>>(state, id);
+		} else if(name == "qty_m1") {
+			return make_element_by_type<deal_qty_btn<-1>>(state, id);
+		} else if(name == "qty_p1") {
+			return make_element_by_type<deal_qty_btn<1>>(state, id);
+		} else if(name == "qty_p5") {
+			return make_element_by_type<deal_qty_btn<5>>(state, id);
+		} else if(name == "qty_label") {
+			auto ptr = make_element_by_type<simple_text_element_base>(state, id);
+			qty_txt = ptr.get();
+			return ptr;
+		} else if(name == "est_cost_label") {
+			auto ptr = make_element_by_type<simple_text_element_base>(state, id);
+			est_cost_txt = ptr.get();
+			return ptr;
+		} else if(name == "mult_075") {
+			return make_element_by_type<deal_mult_btn<75>>(state, id);
+		} else if(name == "mult_100") {
+			return make_element_by_type<deal_mult_btn<100>>(state, id);
+		} else if(name == "mult_125") {
+			return make_element_by_type<deal_mult_btn<125>>(state, id);
+		} else if(name == "mult_150") {
+			return make_element_by_type<deal_mult_btn<150>>(state, id);
+		} else if(name == "sort_hint_label") {
+			auto ptr = make_element_by_type<simple_text_element_base>(state, id);
+			ptr->set_text(state, "Clic columna: ordenar");
+			return ptr;
+		} else if(name == "partner_table") {
+			std::vector<table::column<dcon::nation_id>> columns = {
+				deal_col_nation,
+				deal_col_prod_dem,
+				deal_col_balance,
+				deal_col_stock,
+				deal_col_rel,
+				deal_col_fiscal,
+				deal_col_decision
+			};
+			auto ptr = make_element_by_type<table::display<dcon::nation_id>>(
+				state,
+				id,
+				std::string("partner_table_body"),
+				columns
+			);
+			partner_table = ptr.get();
+			partner_table->content.sort_priority.push_back({ table::sort_order::ascending, uint8_t(2) });
+			partner_table->row_callback = [](sys::state& state, ui::element_base* container, const dcon::nation_id& a) {
+				send(state, container->parent, signal_deal_select_partner{ a });
+			};
+			return ptr;
+		} else if(name == "selected_partner_label") {
+			auto ptr = make_element_by_type<simple_text_element_base>(state, id);
+			selected_partner_txt = ptr.get();
+			return ptr;
+		} else if(name == "send_onetime_btn") {
+			return make_element_by_type<deal_send_onetime_btn>(state, id);
+		} else if(name == "send_proposal_btn") {
+			return make_element_by_type<deal_send_proposal_btn>(state, id);
+		}
+		return nullptr;
+	}
+
+	message_result get(sys::state& state, Cyto::Any& payload) noexcept override {
+		if(payload.holds_type<dcon::commodity_id>()) {
+			payload.emplace<dcon::commodity_id>(params.cid);
+			return message_result::consumed;
+		} else if(payload.holds_type<dcon::nation_id>()) {
+			payload.emplace<dcon::nation_id>(selected_partner);
+			return message_result::consumed;
+		} else if(payload.holds_type<deal_popup_params>()) {
+			payload.emplace<deal_popup_params>(params);
+			return message_result::consumed;
+		} else if(payload.holds_type<signal_deal_set_mode>()) {
+			params.is_buy = any_cast<signal_deal_set_mode>(payload).is_buy;
+			selected_partner = dcon::nation_id{};
+			impl_on_update(state);
+			return message_result::consumed;
+		} else if(payload.holds_type<signal_deal_add_qty>()) {
+			params.amount = std::clamp(params.amount + any_cast<signal_deal_add_qty>(payload).delta, 1.0f, 100.0f);
+			impl_on_update(state);
+			return message_result::consumed;
+		} else if(payload.holds_type<signal_deal_set_mult>()) {
+			params.price_multiplier = any_cast<signal_deal_set_mult>(payload).mult;
+			impl_on_update(state);
+			return message_result::consumed;
+		} else if(payload.holds_type<signal_deal_select_partner>()) {
+			selected_partner = any_cast<signal_deal_select_partner>(payload).nid;
+			impl_on_update(state);
+			return message_result::consumed;
+		} else if(payload.holds_type<signal_deal_send_proposal>()) {
+			auto player = state.local_player_nation;
+			if(player && selected_partner && params.cid) {
+				command::propose_trade_contract(state, player, selected_partner, params.cid, params.amount, params.price_multiplier, params.is_buy, false);
+				impl_on_update(state);
+			}
+			return message_result::consumed;
+		} else if(payload.holds_type<signal_deal_send_onetime>()) {
+			auto player = state.local_player_nation;
+			if(player && selected_partner && params.cid) {
+				command::propose_trade_contract(state, player, selected_partner, params.cid, params.amount, params.price_multiplier, params.is_buy, true);
+				impl_on_update(state);
+			}
+			return message_result::consumed;
+		}
+		return window_element_base::get(state, payload);
+	}
 };
 
 class switch_to_global_button : public button_element_base {
+public:
+	void on_create(sys::state& state) noexcept override {
+		button_element_base::on_create(state);
+		set_button_text(state, "Mercado Mundial");
+	}
 	void button_action(sys::state& state) noexcept override {
 		signal_global_table signal{};
 		send<signal_global_table>(state, parent, signal);
@@ -1549,23 +2542,48 @@ class switch_to_global_button : public button_element_base {
 };
 
 class switch_to_nation_button : public button_element_base {
+public:
+	void on_create(sys::state& state) noexcept override {
+		button_element_base::on_create(state);
+		set_button_text(state, "Mi Mercado");
+	}
 	void button_action(sys::state& state) noexcept override {
 		signal_nation_table signal{};
 		send<signal_nation_table>(state, parent, signal);
 	}
 };
 
-class switch_to_trade_good_button : public button_element_base {
+class switch_to_contracts_button : public button_element_base {
+public:
+	void on_create(sys::state& state) noexcept override {
+		button_element_base::on_create(state);
+		set_button_text(state, "Contratos");
+	}
 	void button_action(sys::state& state) noexcept override {
-		signal_trade_good_table signal{};
-		send<signal_trade_good_table>(state, parent, signal);
+		signal_contracts_table signal{};
+		send<signal_contracts_table>(state, parent, signal);
 	}
 };
 
-class switch_to_trade_good_markets_button : public button_element_base {
+class switch_to_offers_button : public button_element_base {
+public:
+	void on_update(sys::state& state) noexcept override {
+		int32_t incoming = 0;
+		auto player = state.local_player_nation;
+		if(player) {
+			state.world.for_each_trade_contract([&](dcon::trade_contract_id id) {
+				if(state.world.trade_contract_get_is_pending(id)
+				&& state.world.trade_contract_get_proposer(id) != player
+				&& (state.world.trade_contract_get_buyer(id) == player || state.world.trade_contract_get_seller(id) == player)) {
+					++incoming;
+				}
+			});
+		}
+		set_button_text(state, "Ofertas (" + std::to_string(incoming) + ")");
+	}
 	void button_action(sys::state& state) noexcept override {
-		signal_trade_good_markets_table signal{};
-		send<signal_trade_good_markets_table>(state, parent, signal);
+		signal_offers_table signal{};
+		send<signal_offers_table>(state, parent, signal);
 	}
 };
 
@@ -1575,6 +2593,14 @@ void trade_window::on_create(sys::state& state) noexcept {
 	auto ptr = make_element_by_type<trade_flow_window>(state, state.ui_state.defs_by_name.find(state.lookup_key("trade_flow"))->second.definition);
 	trade_flow_win = ptr.get();
 	add_child_to_front(std::move(ptr));
+
+	auto popup_it = state.ui_state.defs_by_name.find(state.lookup_key("alice_trade_deal_popup"));
+	if(popup_it != state.ui_state.defs_by_name.end()) {
+		auto popup_ptr = make_element_by_type<trade_deal_popup>(state, popup_it->second.definition);
+		deal_popup_win = popup_ptr.get();
+		deal_popup_win->set_visible(state, false);
+		add_child_to_front(std::move(popup_ptr));
+	}
 
 	set_visible(state, false);
 }
@@ -1612,7 +2638,7 @@ std::unique_ptr<element_base> trade_window::make_child(sys::state& state, std::s
 		state.world.for_each_commodity([&](dcon::commodity_id id) {
 			table_nation->content.data.push_back(id);
 		});
-		table_nation->set_visible(state, false);
+		table_nation->set_visible(state, true);
 		return ptr;
 	} else if(name == "commodity_table_global") {
 		std::vector<table::column<dcon::commodity_id>> columns = {
@@ -1640,6 +2666,7 @@ std::unique_ptr<element_base> trade_window::make_child(sys::state& state, std::s
 		state.world.for_each_commodity([&](dcon::commodity_id id) {
 			table_global->content.data.push_back(id);
 		});
+		table_global->set_visible(state, false);
 		return ptr;
 	} else if(name == "trade_good_global_stats") {
 		std::vector<table::column<dcon::nation_id>> columns = {
@@ -1676,14 +2703,24 @@ std::unique_ptr<element_base> trade_window::make_child(sys::state& state, std::s
 			table_trade_good_stats_market->content.data.push_back(id);
 		});
 		return ptr;
+	} else if(name == "contracts_active_window") {
+		auto ptr = make_element_by_type<contracts_active_window_t>(state, id);
+		contracts_active_win = ptr.get();
+		contracts_active_win->set_visible(state, false);
+		return ptr;
+	} else if(name == "contracts_pending_window") {
+		auto ptr = make_element_by_type<contracts_pending_window_t>(state, id);
+		contracts_pending_win = ptr.get();
+		contracts_pending_win->set_visible(state, false);
+		return ptr;
 	} else if(name == "market_table_global") {
 		return make_element_by_type<switch_to_global_button>(state, id);
 	} else if(name == "market_table_nation") {
 		return make_element_by_type<switch_to_nation_button>(state, id);
 	} else if(name == "market_table_trade_good_global") {
-		return make_element_by_type<switch_to_trade_good_button>(state, id);
+		return make_element_by_type<switch_to_contracts_button>(state, id);
 	} else if(name == "market_table_trade_good_markets") {
-		return make_element_by_type<switch_to_trade_good_markets_button>(state, id);
+		return make_element_by_type<switch_to_offers_button>(state, id);
 	} else if(name == "trade_details") {
 		auto ptr = make_element_by_type<trade_details_window>(state, id);
 		details_win = ptr.get();
@@ -1710,27 +2747,55 @@ void trade_window::on_update(sys::state& state) noexcept {
 }
 
 message_result trade_window::get(sys::state& state, Cyto::Any& payload) noexcept {
+	auto set_left_tab = [&](element_base* active) {
+		if(table_nation) table_nation->set_visible(state, active == table_nation);
+		if(table_global) table_global->set_visible(state, active == table_global);
+		if(table_trade_good_stats) table_trade_good_stats->set_visible(state, active == table_trade_good_stats);
+		if(table_trade_good_stats_market) table_trade_good_stats_market->set_visible(state, active == table_trade_good_stats_market);
+		if(contracts_active_win) contracts_active_win->set_visible(state, active == contracts_active_win);
+		if(contracts_pending_win) contracts_pending_win->set_visible(state, active == contracts_pending_win);
+		if(active) active->impl_on_update(state);
+	};
+
 	// Special message rebroadcasted by the details button from the hierarchy
 	if(payload.holds_type<signal_nation_table>()) {
-		table_nation->set_visible(state, true);
-		table_global->set_visible(state, false);
-		table_trade_good_stats->set_visible(state, false);
-		table_trade_good_stats_market->set_visible(state, false);
+		set_left_tab(table_nation);
+		return message_result::consumed;
 	} else if(payload.holds_type<signal_global_table>()) {
-		table_nation->set_visible(state, false);
-		table_global->set_visible(state, true);
-		table_trade_good_stats->set_visible(state, false);
-		table_trade_good_stats_market->set_visible(state, false);
+		set_left_tab(table_global);
+		return message_result::consumed;
 	} else if(payload.holds_type<signal_trade_good_table>()) {
-		table_nation->set_visible(state, false);
-		table_global->set_visible(state, false);
-		table_trade_good_stats->set_visible(state, true);
-		table_trade_good_stats_market->set_visible(state, false);
+		set_left_tab(table_trade_good_stats);
+		return message_result::consumed;
 	} else if(payload.holds_type<signal_trade_good_markets_table>()) {
-		table_nation->set_visible(state, false);
-		table_global->set_visible(state, false);
-		table_trade_good_stats->set_visible(state, false);
-		table_trade_good_stats_market->set_visible(state, true);
+		set_left_tab(table_trade_good_stats_market);
+		return message_result::consumed;
+	} else if(payload.holds_type<signal_contracts_table>()) {
+		set_left_tab(contracts_active_win);
+		return message_result::consumed;
+	} else if(payload.holds_type<signal_offers_table>()) {
+		set_left_tab(contracts_pending_win);
+		return message_result::consumed;
+	} else if(payload.holds_type<signal_open_deal_popup>()) {
+		auto sig = any_cast<signal_open_deal_popup>(payload);
+		if(deal_popup_win) {
+			deal_popup_win->open_for(state, sig.cid, sig.is_buy);
+		}
+		return message_result::consumed;
+	} else if(payload.holds_type<signal_open_dashboard>()) {
+		if(!dashboard_win) {
+			auto db = alice_ui::make_trade_dashboard_main(state);
+			dashboard_win = db.get();
+			state.ui_state.root->add_child_to_front(std::move(db));
+		} else {
+			bool next_vis = !dashboard_win->is_visible();
+			dashboard_win->set_visible(state, next_vis);
+			if(next_vis) {
+				state.ui_state.root->move_child_to_front(dashboard_win);
+				dashboard_win->impl_on_update(state);
+			}
+		}
+		return message_result::consumed;
 	} else if(payload.holds_type<dcon::commodity_id>()) {
 		payload.emplace<dcon::commodity_id>(commodity_id);
 		return message_result::consumed;

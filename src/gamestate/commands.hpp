@@ -139,6 +139,9 @@ enum class command_type : uint8_t {
 		change_building_construction_consumption_setting = 128,
 		set_supply_priority_for_armies_in_battle = 129,
 		set_supply_priority_for_navies_in_battle = 130,
+		propose_trade_contract = 131,
+		respond_trade_contract = 132,
+		cancel_trade_contract = 133,
 		// network
 		notify_player_timeout = 233,// Sent to every client in the lobby to notify a client has timed out. Is also sent to the timed-out client socket, incase they get can receive it.
 		notify_oos_gamestate = 234, // sent from Client to Host, with the clients OOS gamestate for the host to compare, and generate report from. NOT SAFE for use to untrusted clients as there is no safety in seralizing the binary blob which the client sends.
@@ -619,6 +622,29 @@ struct set_supply_priority_for_units_in_battle_data {
 };
 static_assert(sizeof(set_supply_priority_for_units_in_battle_data) == sizeof(set_supply_priority_for_units_in_battle_data::setting));
 
+struct propose_trade_contract_data {
+	float amount;
+	float price_multiplier;
+	dcon::nation_id target;
+	dcon::commodity_id commodity;
+	fixed_bool_t source_is_buyer;
+	fixed_bool_t is_one_time;
+	uint8_t padding[3] = { 0, 0, 0 };
+};
+static_assert(sizeof(propose_trade_contract_data) == sizeof(float) * 2 + sizeof(dcon::nation_id) + sizeof(dcon::commodity_id) + sizeof(fixed_bool_t) * 2 + sizeof(uint8_t) * 3);
+
+struct respond_trade_contract_data {
+	dcon::trade_contract_id contract;
+	fixed_bool_t accept;
+	uint8_t padding = 0;
+};
+static_assert(sizeof(respond_trade_contract_data) == sizeof(dcon::trade_contract_id) + sizeof(fixed_bool_t) + sizeof(uint8_t));
+
+struct cancel_trade_contract_data {
+	dcon::trade_contract_id contract;
+};
+static_assert(sizeof(cancel_trade_contract_data) == sizeof(dcon::trade_contract_id));
+
 
 
 bool notify_oos_gamestate_is_host_receive_command(const sys::state& state);
@@ -784,6 +810,9 @@ constexpr enum_array<command_type, command_handler> command_type_handlers = {
 	{ command_type::change_building_construction_consumption_setting ,command_handler{ sizeof(command::change_logistics_setting_data), sizeof(command::change_logistics_setting_data), &command_handler::true_is_host_receive_command, &command_handler::true_is_host_broadcast_command } },
 	{ command_type::set_supply_priority_for_armies_in_battle ,command_handler{ sizeof(command::set_supply_priority_for_units_in_battle_data), sizeof(command::set_supply_priority_for_units_in_battle_data), &command_handler::true_is_host_receive_command, &command_handler::true_is_host_broadcast_command } },
 	{ command_type::set_supply_priority_for_navies_in_battle ,command_handler{ sizeof(command::set_supply_priority_for_units_in_battle_data), sizeof(command::set_supply_priority_for_units_in_battle_data), &command_handler::true_is_host_receive_command, &command_handler::true_is_host_broadcast_command } },
+	{ command_type::propose_trade_contract, command_handler{ sizeof(command::propose_trade_contract_data), sizeof(command::propose_trade_contract_data), &command_handler::true_is_host_receive_command, &command_handler::true_is_host_broadcast_command } },
+	{ command_type::respond_trade_contract, command_handler{ sizeof(command::respond_trade_contract_data), sizeof(command::respond_trade_contract_data), &command_handler::true_is_host_receive_command, &command_handler::true_is_host_broadcast_command } },
+	{ command_type::cancel_trade_contract, command_handler{ sizeof(command::cancel_trade_contract_data), sizeof(command::cancel_trade_contract_data), &command_handler::true_is_host_receive_command, &command_handler::true_is_host_broadcast_command } },
 	// network
 	{ command_type::notify_oos_gamestate, command_handler{ sizeof(command::notify_oos_gamestate_data), sizeof(command::notify_oos_gamestate_data) + max_mp_state_size, &notify_oos_gamestate_is_host_receive_command, &command_handler::false_is_host_broadcast_command   } },
 	{ command_type::notify_player_ban, command_handler{ sizeof(command::notify_player_ban_data), sizeof(command::notify_player_ban_data), &command_handler::false_is_host_receive_command, &command_handler::true_is_host_broadcast_command } },
@@ -1300,6 +1329,18 @@ bool is_host_receive_command(command_type type, const sys::state& state);
 void notify_console_command(sys::state& state);
 void network_inactivity_ping(sys::state& state, dcon::nation_id source, sys::date date);
 void execute_network_inactivity_ping(sys::state& state, dcon::nation_id source, sys::date date, dcon::mp_player_id player);
+
+void propose_trade_contract(sys::state& state, dcon::nation_id source, dcon::nation_id target, dcon::commodity_id commodity, float amount, float price_multiplier, bool source_is_buyer, bool is_one_time = false);
+bool can_propose_trade_contract(sys::state& state, dcon::nation_id source, dcon::nation_id target, dcon::commodity_id commodity, float amount, float price_multiplier, bool source_is_buyer, bool is_one_time = false);
+void execute_propose_trade_contract(sys::state& state, dcon::nation_id source, dcon::nation_id target, dcon::commodity_id commodity, float amount, float price_multiplier, bool source_is_buyer, bool is_one_time = false);
+
+void respond_trade_contract(sys::state& state, dcon::nation_id source, dcon::trade_contract_id contract, bool accept);
+bool can_respond_trade_contract(sys::state& state, dcon::nation_id source, dcon::trade_contract_id contract);
+void execute_respond_trade_contract(sys::state& state, dcon::nation_id source, dcon::trade_contract_id contract, bool accept);
+
+void cancel_trade_contract(sys::state& state, dcon::nation_id source, dcon::trade_contract_id contract);
+bool can_cancel_trade_contract(sys::state& state, dcon::nation_id source, dcon::trade_contract_id contract);
+void execute_cancel_trade_contract(sys::state& state, dcon::nation_id source, dcon::trade_contract_id contract);
 
 
 

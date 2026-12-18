@@ -5,6 +5,8 @@
 #include "commands.hpp"
 #include "military.hpp"
 #include "economy.hpp"
+#include "economy_templates.hpp"
+#include "economy_trade_contracts.hpp"
 #include "construction.hpp"
 #include "demographics.hpp"
 /*
@@ -516,4 +518,199 @@ TEST_CASE("annexation conquest infamy and full occupation", "[misc_tests]") {
 	float infamy_1s = military::cb_infamy(*state, conquest_cb, target_1s);
 	float infamy_3s = military::cb_infamy(*state, conquest_cb, target_3s);
 	REQUIRE(infamy_3s > infamy_1s * 1.5f);
+}
+
+TEST_CASE("trade contracts fiscal desperation and factory machine parts", "[misc_tests]") {
+	std::unique_ptr<sys::state> state = std::make_unique<sys::state>();
+	state->current_scene.game_in_progress = true;
+	state->current_date = sys::date{ 100 };
+
+	// Create commodities: [0] dummy, [1] machine_parts, [2] small_arms
+	auto cid_dummy = state->world.create_commodity();
+	state->world.commodity_set_name(cid_dummy, state->add_key_win1252(std::string_view("grain")));
+	state->world.commodity_set_cost(cid_dummy, 2.0f);
+
+	auto cid_mp = state->world.create_commodity();
+	state->world.commodity_set_name(cid_mp, state->add_key_win1252(std::string_view("machine_parts")));
+	state->world.commodity_set_cost(cid_mp, 36.0f);
+
+	auto cid_arms = state->world.create_commodity();
+	state->world.commodity_set_name(cid_arms, state->add_key_win1252(std::string_view("small_arms")));
+	state->world.commodity_set_cost(cid_arms, 37.0f);
+
+	uint32_t csz = state->world.commodity_size();
+	state->world.market_resize_supply(csz);
+	state->world.market_resize_demand(csz);
+	state->world.market_resize_price(csz);
+	state->world.market_resize_government_stockpile(csz);
+	state->world.nation_resize_total_stockpiles(csz);
+	state->world.nation_resize_unlocked_commodities(csz);
+
+	REQUIRE(economy::is_machine_parts_commodity(*state, cid_mp));
+	REQUIRE(!economy::is_machine_parts_commodity(*state, cid_arms));
+	REQUIRE(economy::is_strategic_military_commodity(*state, cid_arms));
+	REQUIRE(!economy::is_strategic_military_commodity(*state, cid_mp));
+
+	// Create nations + provinces + states + markets
+	auto buyer = state->world.create_nation();
+	auto seller = state->world.create_nation();
+	auto isolated_other = state->world.create_nation();
+	state->world.nation_resize_is_at_war_with(state->world.nation_size());
+	state->world.nation_resize_modifier_values(sys::national_mod_offsets::count);
+	state->world.province_resize_modifier_values(sys::provincial_mod_offsets::count);
+
+	state->world.nation_set_is_player_controlled(buyer, true);
+	state->world.nation_set_is_player_controlled(seller, false);
+	state->world.nation_set_is_player_controlled(isolated_other, false);
+	state->world.nation_set_owned_province_count(buyer, uint16_t(1));
+	state->world.nation_set_owned_province_count(seller, uint16_t(1));
+	state->world.nation_set_owned_province_count(isolated_other, uint16_t(1));
+	state->world.nation_set_modifier_values(buyer, sys::national_mod_offsets::factory_owner_cost, 1.0f);
+
+	auto prov_buyer = state->world.create_province();
+	auto si_buyer = state->world.create_state_instance();
+	state->world.force_create_state_ownership(si_buyer, buyer);
+	state->world.force_create_province_ownership(prov_buyer, buyer);
+	state->world.province_set_state_membership(prov_buyer, si_buyer);
+	auto m_buyer = state->world.create_market();
+	state->world.force_create_local_market(m_buyer, si_buyer);
+
+	auto si_seller = state->world.create_state_instance();
+	state->world.force_create_state_ownership(si_seller, seller);
+	auto m_seller = state->world.create_market();
+	state->world.force_create_local_market(m_seller, si_seller);
+
+	// 1) Basic factory (-50% machine_parts) vs non-starting factory (100% machine_parts)
+	auto ft_basic = state->world.create_factory_type();
+	state->world.factory_type_set_is_available_from_start(ft_basic, true);
+	economy::commodity_set basic_cost{};
+	basic_cost.commodity_type[0] = cid_mp;
+	basic_cost.commodity_amounts[0] = 20.0f;
+	basic_cost.commodity_type[1] = cid_dummy;
+	basic_cost.commodity_amounts[1] = 10.0f;
+	state->world.factory_type_set_construction_costs(ft_basic, basic_cost);
+
+	auto ft_adv = state->world.create_factory_type();
+	state->world.factory_type_set_is_available_from_start(ft_adv, false);
+	state->world.factory_type_set_construction_costs(ft_adv, basic_cost);
+
+	auto prov_buyer2 = state->world.create_province();
+	state->world.force_create_province_ownership(prov_buyer2, buyer);
+	state->world.province_set_state_membership(prov_buyer2, si_buyer);
+
+	auto fc_basic = state->world.force_create_factory_construction(prov_buyer, buyer);
+	state->world.factory_construction_set_type(fc_basic, ft_basic);
+
+	auto fc_adv = state->world.force_create_factory_construction(prov_buyer2, buyer);
+	state->world.factory_construction_set_type(fc_adv, ft_adv);
+
+	auto actual_basic = economy::construction_get_actual_build_cost(*state, fc_basic);
+	auto actual_adv = economy::construction_get_actual_build_cost(*state, fc_adv);
+	REQUIRE(actual_adv.commodity_amounts[0] > 0.0f);
+	REQUIRE(actual_basic.commodity_amounts[0] == Approx(actual_adv.commodity_amounts[0] * 0.5f));
+	REQUIRE(actual_basic.commodity_amounts[1] == Approx(actual_adv.commodity_amounts[1]));
+
+	// 2) Fiscal desperation evaluation on AI seller at 0.75x discounted price
+	state->world.market_set_supply(m_seller, cid_arms, 50.0f);
+	state->world.market_set_demand(m_seller, cid_arms, 10.0f);
+	state->world.market_set_price(m_seller, cid_arms, 20.0f);
+	state->world.market_set_price(m_buyer, cid_arms, 20.0f);
+
+	auto rel_sb = state->world.force_create_diplomatic_relation(seller, buyer);
+	state->world.diplomatic_relation_set_value(rel_sb, 0.0f);
+
+	state->world.nation_set_treasury(seller, 100000.0f);
+	state->world.nation_set_is_bankrupt(seller, false);
+	state->world.nation_set_is_at_war(seller, false);
+	auto fs_rich = economy::get_nation_fiscal_status(*state, seller);
+	auto ev_rich = economy::evaluate_ai_trade_offer(*state, seller, buyer, cid_arms, 10.0f, 0.75f, true);
+	REQUIRE(fs_rich.desperation < 0.1f);
+	REQUIRE(ev_rich.fiscal_score <= 0.0f);
+
+	state->world.nation_set_treasury(seller, 50.0f);
+	state->world.nation_set_is_bankrupt(seller, true);
+	state->world.nation_set_is_at_war(seller, true);
+	auto fs_desp = economy::get_nation_fiscal_status(*state, seller);
+	auto ev_desp = economy::evaluate_ai_trade_offer(*state, seller, buyer, cid_arms, 10.0f, 0.75f, true);
+	REQUIRE(fs_desp.desperation >= 0.85f);
+	REQUIRE(ev_desp.fiscal_score > 30.0f);
+	REQUIRE(ev_desp.accepts);
+
+	// 3) Strategic military supplier lock before & after bilateral contract
+	state->world.diplomatic_relation_set_value(rel_sb, -50.0f);
+	auto rel_ob = state->world.force_create_diplomatic_relation(isolated_other, buyer);
+	state->world.diplomatic_relation_set_value(rel_ob, -50.0f);
+	REQUIRE(!economy::find_accessible_military_supplier(*state, buyer, cid_arms, 5.0f));
+
+	// Reset relation slightly positive so AI seller still needs fiscal desperation or accepts cleanly,
+	// or test proposing at 1.25x while desperate
+	state->world.diplomatic_relation_set_value(rel_sb, 10.0f);
+	state->world.nation_set_treasury(buyer, 5000.0f);
+	float buyer_before = state->world.nation_get_treasury(buyer);
+	float seller_before = state->world.nation_get_treasury(seller);
+
+	REQUIRE(command::can_propose_trade_contract(*state, buyer, seller, cid_arms, 10.0f, 1.00f, true));
+	command::execute_propose_trade_contract(*state, buyer, seller, cid_arms, 10.0f, 1.00f, true);
+	REQUIRE(economy::trade_contract_exists_between(*state, seller, buyer, cid_arms));
+
+	// Now buyer has an accessible military supplier via the active contract!
+	REQUIRE(economy::find_accessible_military_supplier(*state, buyer, cid_arms, 5.0f) == seller);
+
+	// Daily transfer executes cash & stockpile exchange across consecutive days and accumulates total_delivered
+	economy::update_trade_contracts_daily(*state);
+	float buyer_after_d1 = state->world.nation_get_treasury(buyer);
+	float seller_after_d1 = state->world.nation_get_treasury(seller);
+	float stock_after_d1 = state->world.nation_get_total_stockpiles(buyer, cid_arms);
+	REQUIRE(buyer_after_d1 < buyer_before);
+	REQUIRE(seller_after_d1 > seller_before);
+	REQUIRE(stock_after_d1 > 0.0f);
+
+	float total_d1 = 0.0f;
+	state->world.for_each_trade_contract([&](dcon::trade_contract_id id) {
+		total_d1 = state->world.trade_contract_get_total_delivered(id);
+	});
+	REQUIRE(total_d1 == Approx(stock_after_d1));
+
+	economy::update_trade_contracts_daily(*state);
+	float total_d2 = 0.0f;
+	state->world.for_each_trade_contract([&](dcon::trade_contract_id id) {
+		total_d2 = state->world.trade_contract_get_total_delivered(id);
+	});
+	REQUIRE(total_d2 > total_d1);
+	REQUIRE(state->world.nation_get_total_stockpiles(buyer, cid_arms) == Approx(total_d2));
+
+	// War between buyer and seller automatically cancels contract
+	state->world.nation_set_is_at_war_with(buyer, seller, true);
+	state->world.nation_set_is_at_war_with(seller, buyer, true);
+	economy::update_trade_contracts_daily(*state);
+	REQUIRE(!economy::trade_contract_exists_between(*state, seller, buyer, cid_arms));
+
+	// 4) One-time instant spot trade executes immediately without persisting a recurring contract and increases relations
+	state->world.nation_set_is_at_war_with(buyer, seller, false);
+	state->world.nation_set_is_at_war_with(seller, buyer, false);
+	state->world.diplomatic_relation_set_value(rel_sb, 10.0f);
+	float pre_spot_rel = state->world.diplomatic_relation_get_value(rel_sb);
+	float pre_spot_buyer = state->world.nation_get_treasury(buyer);
+	float pre_spot_seller = state->world.nation_get_treasury(seller);
+	float pre_spot_stock = state->world.nation_get_total_stockpiles(buyer, cid_arms);
+	REQUIRE(command::can_propose_trade_contract(*state, buyer, seller, cid_arms, 8.0f, 1.00f, true, true));
+	command::execute_propose_trade_contract(*state, buyer, seller, cid_arms, 8.0f, 1.00f, true, true);
+	REQUIRE(!economy::trade_contract_exists_between(*state, seller, buyer, cid_arms));
+	REQUIRE(state->world.nation_get_treasury(buyer) < pre_spot_buyer);
+	REQUIRE(state->world.nation_get_treasury(seller) > pre_spot_seller);
+	REQUIRE(state->world.nation_get_total_stockpiles(buyer, cid_arms) == Approx(pre_spot_stock + 8.0f));
+	REQUIRE(state->world.diplomatic_relation_get_value(rel_sb) > pre_spot_rel);
+
+	// 5) Dynamic trade relation gain scales with quantity, generous price, and contract duration
+	float rel_small = economy::compute_trade_relation_gain(*state, cid_arms, 5.0f, 20.0f, 1.00f, true, 0u, false);
+	float rel_large = economy::compute_trade_relation_gain(*state, cid_arms, 30.0f, 20.0f, 1.00f, true, 0u, false);
+	REQUIRE(rel_large > rel_small);
+
+	float rel_cheap = economy::compute_trade_relation_gain(*state, cid_arms, 10.0f, 15.0f, 0.75f, true, 0u, false);
+	float rel_generous = economy::compute_trade_relation_gain(*state, cid_arms, 10.0f, 30.0f, 1.50f, true, 0u, false);
+	REQUIRE(rel_generous > rel_cheap);
+
+	float rel_new = economy::compute_trade_relation_gain(*state, cid_arms, 10.0f, 20.0f, 1.00f, true, 10u, false);
+	float rel_long = economy::compute_trade_relation_gain(*state, cid_arms, 10.0f, 20.0f, 1.00f, true, 1200u, false);
+	REQUIRE(rel_long > rel_new * 1.5f);
 }

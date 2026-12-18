@@ -6043,6 +6043,70 @@ guiTypes = {
                 size = { 650 740 }
             }
         }
+
+        windowType = {
+            name = "contracts_active_window"
+            position = { 20 20 }
+            size = { 650 780 }
+
+            instantTextBoxType = {
+                name = "contracts_header"
+                position = { x = 10 y = 8 }
+                font = "vic_22_black"
+                text = ""
+                maxWidth = 620
+                maxHeight = 28
+            }
+            instantTextBoxType = {
+                name = "contracts_col_labels"
+                position = { x = 10 y = 36 }
+                font = "vic_18_black"
+                text = ""
+                maxWidth = 620
+                maxHeight = 22
+            }
+            listboxType = {
+                name = "contracts_listbox"
+                position = { x = 5 y = 60 }
+                backGround = ""
+                size = { x = 640 y = 700 }
+                spacing = 2
+                scrollbartype = "standardlistbox_slider"
+                Orientation = "UPPER_LEFT"
+            }
+        }
+
+        windowType = {
+            name = "contracts_pending_window"
+            position = { 20 20 }
+            size = { 650 780 }
+
+            instantTextBoxType = {
+                name = "offers_header"
+                position = { x = 10 y = 8 }
+                font = "vic_22_black"
+                text = ""
+                maxWidth = 620
+                maxHeight = 28
+            }
+            instantTextBoxType = {
+                name = "offers_col_labels"
+                position = { x = 10 y = 36 }
+                font = "vic_18_black"
+                text = ""
+                maxWidth = 620
+                maxHeight = 22
+            }
+            listboxType = {
+                name = "offers_listbox"
+                position = { x = 5 y = 60 }
+                backGround = ""
+                size = { x = 640 y = 700 }
+                spacing = 2
+                scrollbartype = "standardlistbox_slider"
+                Orientation = "UPPER_LEFT"
+            }
+        }
         
 		#############################################
 		# TRADE DETAIL 
@@ -6228,9 +6292,286 @@ guiTypes = {
 				maxWidth = 300
 				maxHeight = 40
 			}
+
+			instantTextBoxType = {
+				position = { x = 10 y = 350 }
+				name = "contract_status_text"
+				font = "vic_18_black"
+				text = ""
+				maxWidth = 280
+				maxHeight = 70
+			}
+			guiButtonType = {
+				name = "negotiate_buy_btn"
+				position = { x = 8 y = 430 }
+				quadTextureSprite = "GFX_button_standard_144"
+				buttonText = ""
+				buttonFont = "vic_18_black"
+			}
+			guiButtonType = {
+				name = "negotiate_sell_btn"
+				position = { x = 154 y = 430 }
+				quadTextureSprite = "GFX_button_standard_144"
+				buttonText = ""
+				buttonFont = "vic_18_black"
+			}
+			instantTextBoxType = {
+				position = { x = 10 y = 472 }
+				name = "world_market_info_text"
+				font = "vic_18_black"
+				text = ""
+				maxWidth = 280
+				maxHeight = 85
+			}
+			guiButtonType = {
+				name = "view_producers_btn"
+				position = { x = 60 y = 568 }
+				quadTextureSprite = "GFX_button_standard_177"
+				buttonText = ""
+				buttonFont = "vic_18_black"
+			}
+			guiButtonType = {
+				name = "open_dashboard_btn"
+				position = { x = 60 y = 608 }
+				quadTextureSprite = "GFX_button_standard_177"
+				buttonText = ""
+				buttonFont = "vic_18_black"
+			}
 			
 		}
-	}  
+	}
+
+    windowType = {
+        name = "alice_trade_contract_row"
+        position = { x = 0 y = 0 }
+        size = { x = 620 y = 42 }
+
+        iconType = {
+            name = "row_good_icon"
+            spriteType = "GFX_resources_small"
+            position = { x = 4 y = 8 }
+        }
+        instantTextBoxType = {
+            name = "row_info"
+            position = { x = 36 y = 4 }
+            font = "vic_18_black"
+            text = ""
+            maxWidth = 460
+            maxHeight = 36
+        }
+        guiButtonType = {
+            name = "row_cancel_btn"
+            position = { x = 502 y = 7 }
+            quadTextureSprite = "GFX_button_standard_111"
+            buttonText = ""
+            buttonFont = "vic_18_black"
+        }
+    }
+
+    windowType = {
+        name = "alice_trade_offer_row"
+        position = { x = 0 y = 0 }
+        size = { x = 620 y = 46 }
+
+        iconType = {
+            name = "row_good_icon"
+            spriteType = "GFX_resources_small"
+            position = { x = 4 y = 10 }
+        }
+        instantTextBoxType = {
+            name = "row_info"
+            position = { x = 36 y = 4 }
+            font = "vic_18_black"
+            text = ""
+            maxWidth = 355
+            maxHeight = 40
+        }
+        guiButtonType = {
+            name = "row_accept_btn"
+            position = { x = 395 y = 8 }
+            quadTextureSprite = "GFX_button_standard_111"
+            buttonText = ""
+            buttonFont = "vic_18_black"
+        }
+        guiButtonType = {
+            name = "row_reject_btn"
+            position = { x = 508 y = 8 }
+            quadTextureSprite = "GFX_button_standard_111"
+            buttonText = ""
+            buttonFont = "vic_18_black"
+        }
+    }
+
+    windowType = {
+        name = "alice_trade_deal_popup"
+        backGround = ""
+        position = { x = -350 y = -273 }
+        size = { x = 700 y = 547 }
+        moveable = 1
+        fullScreen = no
+        orientation = "CENTER"
+
+        iconType = {
+            name = "popup_bg"
+            spriteType = "bg-700-547"
+            position = { x = 0 y = 0 }
+        }
+        guiButtonType = {
+            name = "close_button"
+            position = { x = -32 y = 4 }
+            quadTextureSprite = "GFX_main_close_button"
+            Orientation = "UPPER_RIGHT"
+            shortcut = "ESCAPE"
+            clicksound = click
+        }
+        iconType = {
+            name = "popup_good_icon"
+            spriteType = "GFX_resources"
+            position = { x = 20 y = 16 }
+        }
+        instantTextBoxType = {
+            name = "popup_title"
+            position = { x = 60 y = 20 }
+            font = "vic_22_black"
+            text = ""
+            maxWidth = 580
+            maxHeight = 30
+        }
+        guiButtonType = {
+            name = "mode_buy_btn"
+            position = { x = 20 y = 56 }
+            quadTextureSprite = "GFX_button_standard_144"
+            buttonText = ""
+            buttonFont = "vic_18_black"
+        }
+        guiButtonType = {
+            name = "mode_sell_btn"
+            position = { x = 170 y = 56 }
+            quadTextureSprite = "GFX_button_standard_144"
+            buttonText = ""
+            buttonFont = "vic_18_black"
+        }
+        guiButtonType = {
+            name = "world_market_btn"
+            position = { x = 490 y = 56 }
+            quadTextureSprite = "GFX_button_standard_177"
+            buttonText = ""
+            buttonFont = "vic_18_black"
+        }
+        guiButtonType = {
+            name = "qty_m5"
+            position = { x = 20 y = 92 }
+            quadTextureSprite = "button-25-25"
+            buttonText = "-5"
+            buttonFont = "vic_18_black"
+        }
+        guiButtonType = {
+            name = "qty_m1"
+            position = { x = 50 y = 92 }
+            quadTextureSprite = "button-25-25"
+            buttonText = "-1"
+            buttonFont = "vic_18_black"
+        }
+        instantTextBoxType = {
+            name = "qty_label"
+            position = { x = 82 y = 94 }
+            font = "vic_18_black"
+            text = ""
+            maxWidth = 130
+            maxHeight = 24
+        }
+        guiButtonType = {
+            name = "qty_p1"
+            position = { x = 215 y = 92 }
+            quadTextureSprite = "button-25-25"
+            buttonText = "+1"
+            buttonFont = "vic_18_black"
+        }
+        guiButtonType = {
+            name = "qty_p5"
+            position = { x = 245 y = 92 }
+            quadTextureSprite = "button-25-25"
+            buttonText = "+5"
+            buttonFont = "vic_18_black"
+        }
+        instantTextBoxType = {
+            name = "est_cost_label"
+            position = { x = 285 y = 94 }
+            font = "vic_18_black"
+            text = ""
+            maxWidth = 390
+            maxHeight = 24
+        }
+        guiButtonType = {
+            name = "mult_075"
+            position = { x = 20 y = 122 }
+            quadTextureSprite = "GFX_button_standard_111"
+            buttonText = "0.75x"
+            buttonFont = "vic_18_black"
+        }
+        guiButtonType = {
+            name = "mult_100"
+            position = { x = 136 y = 122 }
+            quadTextureSprite = "GFX_button_standard_111"
+            buttonText = "1.00x"
+            buttonFont = "vic_18_black"
+        }
+        guiButtonType = {
+            name = "mult_125"
+            position = { x = 252 y = 122 }
+            quadTextureSprite = "GFX_button_standard_111"
+            buttonText = "1.25x"
+            buttonFont = "vic_18_black"
+        }
+        guiButtonType = {
+            name = "mult_150"
+            position = { x = 368 y = 122 }
+            quadTextureSprite = "GFX_button_standard_111"
+            buttonText = "1.50x"
+            buttonFont = "vic_18_black"
+        }
+        instantTextBoxType = {
+            name = "sort_hint_label"
+            position = { x = 488 y = 126 }
+            font = "vic_18_black"
+            text = ""
+            maxWidth = 195
+            maxHeight = 22
+        }
+        windowType = {
+            name = "partner_table"
+            position = { x = 22 y = 158 }
+            size = { x = 656 y = 314 }
+
+            listboxType = {
+                name = "partner_table_body"
+                position = { x = 0 y = 26 }
+                size = { x = 656 y = 288 }
+            }
+        }
+        instantTextBoxType = {
+            name = "selected_partner_label"
+            position = { x = 22 y = 484 }
+            font = "vic_18_black"
+            text = ""
+            maxWidth = 352
+            maxHeight = 48
+        }
+        guiButtonType = {
+            name = "send_onetime_btn"
+            position = { x = 382 y = 490 }
+            quadTextureSprite = "GFX_button_standard_144"
+            buttonText = ""
+            buttonFont = "vic_18_black"
+        }
+        guiButtonType = {
+            name = "send_proposal_btn"
+            position = { x = 532 y = 490 }
+            quadTextureSprite = "GFX_button_standard_144"
+            buttonText = ""
+            buttonFont = "vic_18_black"
+        }
+    }  
     
     instantTextBoxType = {
         name = "thin_cell_name"
@@ -6244,6 +6585,41 @@ guiTypes = {
         size = { 60 16 }
         font = "vic_18_black"
         format = right
+    }
+
+    instantTextBoxType = {
+        name = "deal_cell_nation"
+        size = { 170 22 }
+        font = "vic_18_black"
+        format = left
+    }
+
+    instantTextBoxType = {
+        name = "deal_cell_num"
+        size = { 66 22 }
+        font = "vic_18_black"
+        format = right
+    }
+
+    instantTextBoxType = {
+        name = "deal_cell_rel"
+        size = { 54 22 }
+        font = "vic_18_black"
+        format = right
+    }
+
+    instantTextBoxType = {
+        name = "deal_cell_fiscal"
+        size = { 98 22 }
+        font = "vic_18_black"
+        format = center
+    }
+
+    instantTextBoxType = {
+        name = "deal_cell_status"
+        size = { 104 22 }
+        font = "vic_18_black"
+        format = center
     }
     
     windowType = {

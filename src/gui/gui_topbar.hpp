@@ -3,6 +3,7 @@
 #include "demographics.hpp"
 #include "gui_element_types.hpp"
 #include "gui_production_window.hpp"
+#include "gui_trade_window.hpp"
 #include "gui_diplomacy_window.hpp"
 #include "gui_technology_window.hpp"
 #include "gui_politics_window.hpp"
@@ -2350,8 +2351,7 @@ public:
 		} else if(name == "topbarbutton_trade") {
 			auto btn = make_element_by_type<topbar_trade_tab_button>(state, id);
 
-			//auto tab = make_element_by_type<trade_window>(state, "alice_country_trade");
-			auto tab = alice_ui::make_trade_dashboard_main(state);
+			auto tab = make_element_by_type<trade_window>(state, "alice_country_trade");
 			tab->set_visible(state, false);
 			btn->topbar_subwindow = tab.get();
 

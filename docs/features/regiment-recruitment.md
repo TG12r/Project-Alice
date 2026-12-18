@@ -1,5 +1,8 @@
 # US1. Regiment recruitment
 
+> [!NOTE]
+> **Cambios en este fork (`TG12r/Project-Alice`):** el reclutamiento terrestre ahora consume un pool nacional de **Manpower** (en lugar de depender únicamente de una POP de soldados individual por provincia), escala los costes en dinero y manpower según especialización, tecnología y sobre-extensión, aplica drenaje demográfico del 40%, penalizaciones por fatiga de guerra / sobre-límite de fuerza y bloqueo por falta de proveedor accesible para bienes militares estratégicos. Ver [Mecánicas del fork](../es-es/mecanicas_fork.md#1-sistema-de-manpower-y-reclutamiento).
+
 **As a Nation,**
 **I want to recruit a regiment,**
 **So that it appears in my army.**

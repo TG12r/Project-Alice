@@ -3,6 +3,7 @@
 #include "economy_stats.hpp"
 #include "economy_production.hpp"
 #include "economy_trade_routes.hpp"
+#include "economy_trade_contracts.hpp"
 #include "construction.hpp"
 #include "demographics.hpp"
 #include "demographics_templates.hpp"
@@ -5984,6 +5985,10 @@ void daily_update(sys::state& state, bool presimulation, float presimulation_sta
 	}
 
 	set_profile_point(state, "random data");
+
+	if(!presimulation) {
+		economy::update_trade_contracts_daily(state);
+	}
 
 	sanity_check(state);
 }

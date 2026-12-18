@@ -4,6 +4,7 @@
 #include "adaptive_ve.hpp"
 #include "economy_common_api_containers.hpp"
 #include "construction.hpp"
+#include "economy_trade_contracts.hpp"
 
 namespace economy {
 
@@ -229,8 +230,18 @@ economy::commodity_set construction_get_actual_build_cost(const sys::state& stat
 		return construction_get_base_build_cost(state, construction);
 		}();
 	float cost_mult = construction_build_cost_multiplier(state, construction);
-	base_cost.for_each_commodity([&](dcon::commodity_id, float& amount) {
+	bool discount_basic_mp = false;
+	if constexpr(std::is_same_v<con_type, dcon::factory_construction_id>) {
+		if(!state.world.factory_construction_get_refit_target(construction)) {
+			auto ft = state.world.factory_construction_get_type(construction);
+			discount_basic_mp = state.world.factory_type_get_is_available_from_start(ft);
+		}
+	}
+	base_cost.for_each_commodity([&](dcon::commodity_id cid, float& amount) {
 		amount *= cost_mult;
+		if(discount_basic_mp && economy::is_machine_parts_commodity(state, cid)) {
+			amount *= 0.5f;
+		}
 	});
 	return base_cost;
 }

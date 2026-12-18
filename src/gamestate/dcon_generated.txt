@@ -5436,6 +5436,69 @@ relationship{
 	}
 }
 
+object{
+	name{ trade_contract }
+	storage_type{ erasable }
+	size{ 16000 }
+	tag{ save }
+
+	property{
+		name{ seller }
+		type{ nation_id }
+		tag{ save }
+	}
+	property{
+		name{ buyer }
+		type{ nation_id }
+		tag{ save }
+	}
+	property{
+		name{ proposer }
+		type{ nation_id }
+		tag{ save }
+	}
+	property{
+		name{ commodity }
+		type{ commodity_id }
+		tag{ save }
+	}
+	property{
+		name{ amount }
+		type{ float }
+		tag{ save }
+	}
+	property{
+		name{ price_multiplier }
+		type{ float }
+		tag{ save }
+	}
+	property{
+		name{ created_date }
+		type{ sys::date }
+		tag{ save }
+	}
+	property{
+		name{ last_delivered }
+		type{ float }
+		tag{ save }
+	}
+	property{
+		name{ total_delivered }
+		type{ float }
+		tag{ save }
+	}
+	property{
+		name{ is_pending }
+		type{ bitfield }
+		tag{ save }
+	}
+	property{
+		name{ is_one_time }
+		type{ bitfield }
+		tag{ save }
+	}
+}
+
 
 relationship{
 	name{ diplomatic_relation }

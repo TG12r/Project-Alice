@@ -34,6 +34,7 @@
 #include "money.hpp"
 #include "diplomatic_messages.hpp"
 #include "economy_constants.hpp"
+#include "economy_trade_contracts.hpp"
 #include "alice_ui.hpp"
 #include "commands.hpp"
 #include "dcon_oos_reporter_generated.hpp"
@@ -5171,6 +5172,7 @@ void state::single_game_tick() {
 				break;
 			case 7:
 				economy::update_employment(*this, false, 1.f);
+				economy::generate_ai_trade_offers(*this);
 				break;
 			case 8:
 				nations::update_national_administrative_efficiency(*this);

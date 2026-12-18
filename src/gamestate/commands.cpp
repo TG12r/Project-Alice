@@ -32,6 +32,8 @@
 #include "advanced_province_buildings.hpp"
 #include "logistics.hpp"
 #include "military_templates.hpp"
+#include "economy_trade_contracts.hpp"
+#include "economy_trade_routes.hpp"
 
 namespace command {
 
@@ -6701,6 +6703,169 @@ void pre_execution_broadcast_modifications_notify_mp_data(sys::state& state, com
 }
 
 
+void propose_trade_contract(sys::state& state, dcon::nation_id source, dcon::nation_id target, dcon::commodity_id commodity, float amount, float price_multiplier, bool source_is_buyer, bool is_one_time) {
+	command_data p{ command_type::propose_trade_contract, state.local_player_id };
+	propose_trade_contract_data data{};
+	data.amount = amount;
+	data.price_multiplier = price_multiplier;
+	data.target = target;
+	data.commodity = commodity;
+	data.source_is_buyer = source_is_buyer;
+	data.is_one_time = is_one_time;
+	p << data;
+	add_to_command_queue(state, p);
+}
+
+bool can_propose_trade_contract(sys::state& state, dcon::nation_id source, dcon::nation_id target, dcon::commodity_id commodity, float amount, float price_multiplier, bool source_is_buyer, bool is_one_time) {
+	if(!state.current_scene.game_in_progress) {
+		return false;
+	}
+	if(!source || !target || source == target || !commodity) {
+		return false;
+	}
+	if(state.world.nation_get_owned_province_count(source) == 0 || state.world.nation_get_owned_province_count(target) == 0) {
+		return false;
+	}
+	if(!(amount > 0.0f && amount <= 1000.0f) || !(price_multiplier >= 0.5f && price_multiplier <= 2.0f)) {
+		return false;
+	}
+	if(military::are_at_war(state, source, target) || economy::embargo_exists(state, source, target).combined) {
+		return false;
+	}
+	dcon::nation_id seller = source_is_buyer ? target : source;
+	dcon::nation_id buyer = source_is_buyer ? source : target;
+	if(!is_one_time && economy::trade_contract_exists_between(state, seller, buyer, commodity)) {
+		return false;
+	}
+	return true;
+}
+
+void execute_propose_trade_contract(sys::state& state, dcon::nation_id source, dcon::nation_id target, dcon::commodity_id commodity, float amount, float price_multiplier, bool source_is_buyer, bool is_one_time) {
+	if(!can_propose_trade_contract(state, source, target, commodity, amount, price_multiplier, source_is_buyer, is_one_time)) {
+		return;
+	}
+	dcon::nation_id seller = source_is_buyer ? target : source;
+	dcon::nation_id buyer = source_is_buyer ? source : target;
+	bool target_is_ai = !state.world.nation_get_is_player_controlled(target);
+
+	if(target_is_ai) {
+		bool ai_is_selling = source_is_buyer;
+		auto ev = economy::evaluate_ai_trade_offer(state, target, source, commodity, amount, price_multiplier, ai_is_selling);
+		if(!ev.accepts) {
+			return;
+		}
+		if(is_one_time) {
+			economy::execute_single_trade_delivery(state, seller, buyer, commodity, amount, price_multiplier, true, source_is_buyer);
+			return;
+		}
+		auto tc = state.world.create_trade_contract();
+		state.world.trade_contract_set_seller(tc, seller);
+		state.world.trade_contract_set_buyer(tc, buyer);
+		state.world.trade_contract_set_proposer(tc, source);
+		state.world.trade_contract_set_commodity(tc, commodity);
+		state.world.trade_contract_set_amount(tc, amount);
+		state.world.trade_contract_set_price_multiplier(tc, price_multiplier);
+		state.world.trade_contract_set_created_date(tc, state.current_date);
+		state.world.trade_contract_set_last_delivered(tc, 0.0f);
+		state.world.trade_contract_set_total_delivered(tc, 0.0f);
+		state.world.trade_contract_set_is_pending(tc, false);
+		state.world.trade_contract_set_is_one_time(tc, false);
+	} else {
+		auto tc = state.world.create_trade_contract();
+		state.world.trade_contract_set_seller(tc, seller);
+		state.world.trade_contract_set_buyer(tc, buyer);
+		state.world.trade_contract_set_proposer(tc, source);
+		state.world.trade_contract_set_commodity(tc, commodity);
+		state.world.trade_contract_set_amount(tc, amount);
+		state.world.trade_contract_set_price_multiplier(tc, price_multiplier);
+		state.world.trade_contract_set_created_date(tc, state.current_date);
+		state.world.trade_contract_set_last_delivered(tc, 0.0f);
+		state.world.trade_contract_set_total_delivered(tc, 0.0f);
+		state.world.trade_contract_set_is_pending(tc, true);
+		state.world.trade_contract_set_is_one_time(tc, is_one_time);
+	}
+}
+
+void respond_trade_contract(sys::state& state, dcon::nation_id source, dcon::trade_contract_id contract, bool accept) {
+	command_data p{ command_type::respond_trade_contract, state.local_player_id };
+	respond_trade_contract_data data{};
+	data.contract = contract;
+	data.accept = accept;
+	p << data;
+	add_to_command_queue(state, p);
+}
+
+bool can_respond_trade_contract(sys::state& state, dcon::nation_id source, dcon::trade_contract_id contract) {
+	if(!state.current_scene.game_in_progress || !contract || !state.world.trade_contract_is_valid(contract)) {
+		return false;
+	}
+	if(!state.world.trade_contract_get_is_pending(contract)) {
+		return false;
+	}
+	auto seller = state.world.trade_contract_get_seller(contract);
+	auto buyer = state.world.trade_contract_get_buyer(contract);
+	auto proposer = state.world.trade_contract_get_proposer(contract);
+	return (source == seller || source == buyer) && source != proposer;
+}
+
+void execute_respond_trade_contract(sys::state& state, dcon::nation_id source, dcon::trade_contract_id contract, bool accept) {
+	if(!can_respond_trade_contract(state, source, contract)) {
+		return;
+	}
+	if(accept) {
+		if(state.world.trade_contract_get_is_one_time(contract)) {
+			auto seller = state.world.trade_contract_get_seller(contract);
+			auto buyer = state.world.trade_contract_get_buyer(contract);
+			bool proposer_is_buyer = (state.world.trade_contract_get_proposer(contract) == buyer);
+			economy::execute_single_trade_delivery(
+				state,
+				seller,
+				buyer,
+				state.world.trade_contract_get_commodity(contract),
+				state.world.trade_contract_get_amount(contract),
+				state.world.trade_contract_get_price_multiplier(contract),
+				true,
+				proposer_is_buyer
+			);
+			state.world.delete_trade_contract(contract);
+		} else {
+			state.world.trade_contract_set_is_pending(contract, false);
+		}
+	} else {
+		state.world.delete_trade_contract(contract);
+	}
+}
+
+void cancel_trade_contract(sys::state& state, dcon::nation_id source, dcon::trade_contract_id contract) {
+	command_data p{ command_type::cancel_trade_contract, state.local_player_id };
+	cancel_trade_contract_data data{};
+	data.contract = contract;
+	p << data;
+	add_to_command_queue(state, p);
+}
+
+bool can_cancel_trade_contract(sys::state& state, dcon::nation_id source, dcon::trade_contract_id contract) {
+	if(!state.current_scene.game_in_progress || !contract || !state.world.trade_contract_is_valid(contract)) {
+		return false;
+	}
+	auto seller = state.world.trade_contract_get_seller(contract);
+	auto buyer = state.world.trade_contract_get_buyer(contract);
+	return source == seller || source == buyer;
+}
+
+void execute_cancel_trade_contract(sys::state& state, dcon::nation_id source, dcon::trade_contract_id contract) {
+	if(!can_cancel_trade_contract(state, source, contract)) {
+		return;
+	}
+	bool was_active = !state.world.trade_contract_get_is_pending(contract);
+	auto seller = state.world.trade_contract_get_seller(contract);
+	auto buyer = state.world.trade_contract_get_buyer(contract);
+	state.world.delete_trade_contract(contract);
+	if(was_active && seller && buyer) {
+		nations::adjust_relationship(state, seller, buyer, -5.0f);
+	}
+}
+
 bool can_perform_command(sys::state& state, command_data& c) {
 	auto source = state.world.mp_player_get_nation_from_player_nation(c.header.player_id);
 	switch(c.header.type) {
@@ -7352,6 +7517,21 @@ bool can_perform_command(sys::state& state, command_data& c) {
 	case command_type::set_supply_priority_for_navies_in_battle:
 	{
 		return can_set_supply_priority_for_navies_in_battle(state, c);
+	}
+	case command_type::propose_trade_contract:
+	{
+		auto& data = c.get_payload<propose_trade_contract_data>();
+		return can_propose_trade_contract(state, source, data.target, data.commodity, data.amount, data.price_multiplier, data.source_is_buyer, data.is_one_time);
+	}
+	case command_type::respond_trade_contract:
+	{
+		auto& data = c.get_payload<respond_trade_contract_data>();
+		return can_respond_trade_contract(state, source, data.contract);
+	}
+	case command_type::cancel_trade_contract:
+	{
+		auto& data = c.get_payload<cancel_trade_contract_data>();
+		return can_cancel_trade_contract(state, source, data.contract);
 	}
 
 		// common mp commands
@@ -8375,6 +8555,24 @@ void execute_command(sys::state& state, command_data& c) {
 	case command_type::set_supply_priority_for_navies_in_battle:
 	{
 		execute_set_supply_priority_for_navies_in_battle(state, source_nation, c);
+		break;
+	}
+	case command_type::propose_trade_contract:
+	{
+		auto& data = c.get_payload<propose_trade_contract_data>();
+		execute_propose_trade_contract(state, source_nation, data.target, data.commodity, data.amount, data.price_multiplier, data.source_is_buyer, data.is_one_time);
+		break;
+	}
+	case command_type::respond_trade_contract:
+	{
+		auto& data = c.get_payload<respond_trade_contract_data>();
+		execute_respond_trade_contract(state, source_nation, data.contract, data.accept);
+		break;
+	}
+	case command_type::cancel_trade_contract:
+	{
+		auto& data = c.get_payload<cancel_trade_contract_data>();
+		execute_cancel_trade_contract(state, source_nation, data.contract);
 		break;
 	}
 	}

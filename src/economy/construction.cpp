@@ -11,6 +11,7 @@
 #include "nations_templates.hpp"
 #include "logistics_templates.hpp"
 #include "logistics_constants.hpp"
+#include "economy_trade_contracts.hpp"
 
 namespace economy {
 
@@ -1252,6 +1253,7 @@ void resolve_constructions(sys::state& state) {
 
 			if constexpr(std::is_same_v<decltype(con), dcon::province_land_construction_id>) {
 				float missing_cash_cost = 0.0f;
+				std::array<std::pair<dcon::nation_id, float>, economy::commodity_set::set_size> supplier_payouts{};
 				auto location = construction_get_location(state, con);
 				auto state_inst = state.world.province_get_state_membership(location);
 				auto market = state.world.state_instance_get_market_from_local_market(state_inst);
@@ -1260,11 +1262,22 @@ void resolve_constructions(sys::state& state) {
 					if(cid) {
 						if(current_purchased[i] < actual_cost.commodity_amounts[i]) {
 							float missing = actual_cost.commodity_amounts[i] - current_purchased[i];
+							dcon::nation_id supplier{};
+							if(economy::is_strategic_military_commodity(state, cid)) {
+								supplier = economy::find_accessible_military_supplier(state, owner, cid, missing);
+								if(!supplier) {
+									return false;
+								}
+							}
 							float price = market ? state.world.market_get_price(market, cid) : state.world.commodity_get_cost(cid);
 							if(price <= 0.0f) {
 								price = state.world.commodity_get_cost(cid);
 							}
-							missing_cash_cost += missing * price * 1.5f;
+							float item_cost = missing * price * 1.5f;
+							missing_cash_cost += item_cost;
+							if(supplier && supplier != owner) {
+								supplier_payouts[i] = { supplier, item_cost };
+							}
 						}
 					} else {
 						break;
@@ -1273,6 +1286,11 @@ void resolve_constructions(sys::state& state) {
 				if(missing_cash_cost > 0.0f) {
 					if(state.world.nation_get_treasury(owner) >= missing_cash_cost) {
 						state.world.nation_set_treasury(owner, state.world.nation_get_treasury(owner) - missing_cash_cost);
+						for(auto const& sp : supplier_payouts) {
+							if(sp.first && sp.second > 0.0f) {
+								state.world.nation_set_treasury(sp.first, state.world.nation_get_treasury(sp.first) + sp.second);
+							}
+						}
 						return true;
 					}
 					return false;

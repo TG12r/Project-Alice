@@ -32,6 +32,7 @@
 #include "economy.cpp"
 #include "economy_pops.cpp"
 #include "economy_trade_routes.cpp"
+#include "economy_trade_contracts.cpp"
 #include "economy_government.cpp"
 #include "economy_production.cpp"
 #include "national_budget.cpp"

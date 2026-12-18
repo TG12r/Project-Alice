@@ -8,16 +8,21 @@ namespace ui {
 
 class trade_flow_window;
 class trade_details_window;
+class trade_deal_popup;
 
 class trade_window : public window_element_base {
 	trade_flow_window* trade_flow_win = nullptr;
 	trade_details_window* details_win = nullptr;
+	trade_deal_popup* deal_popup_win = nullptr;
+	element_base* dashboard_win = nullptr;
 	dcon::commodity_id commodity_id{ 1 };
 
 	table::display<dcon::commodity_id>* table_nation = nullptr;
 	table::display<dcon::commodity_id>* table_global = nullptr;
 	table::display<dcon::nation_id>* table_trade_good_stats = nullptr;
 	table::display<dcon::market_id>* table_trade_good_stats_market = nullptr;
+	window_element_base* contracts_active_win = nullptr;
+	window_element_base* contracts_pending_win = nullptr;
 
 public:
 	void on_create(sys::state& state) noexcept override;

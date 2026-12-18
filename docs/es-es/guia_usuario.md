@@ -1,6 +1,11 @@
 # Descarga
 
-Para descargar la version precopilada de Alice Project, encuentre los "tags" de [Project Alice repository](https://github.com/schombert/Project-Alice).
+Para descargar la versión precompilada de este fork de **Project Alice**, revisa los lanzamientos en [TG12r/Project-Alice Releases](https://github.com/TG12r/Project-Alice/releases) (repositorio base original en [schombert/Project-Alice](https://github.com/schombert/Project-Alice)).
+
+> [!IMPORTANT]
+> **Actualizaciones y Multijugador en este fork:**
+> Siempre que instales o actualices esta versión, reemplaza **`Alice.exe`**, **`launch_alice.exe`** y la carpeta **`assets/`** completa, y ejecuta **`launch_alice.exe` para regenerar el escenario** antes de jugar o conectarte en multijugador (necesario por los cambios de UI en `assets/alice.gui` y los datos DCON de contratos comerciales).
+> Para conocer las nuevas mecánicas de Manpower, guerra y comercio bilateral, revisa la [Guía de mecánicas del fork](./mecanicas_fork.md).
 
 ![image](https://github.com/schombert/Project-Alice/assets/39974089/0d393492-0471-44b2-b222-4efe6ed57c92)
 
