@@ -212,7 +212,9 @@ public:
 							break;
 						}
 					}
-					if(!cb_fabbed && state.defines.alice_can_add_constructable_cbs_as_wargoals != 0.f) {
+					bool full_occ_annex = military::is_conquest_annex_cb(state, cb_type)
+						&& military::is_nation_fully_occupied(state, content);
+					if(!cb_fabbed && !full_occ_annex && state.defines.alice_can_add_constructable_cbs_as_wargoals != 0.f) {
 						if((state.world.cb_type_get_type_bits(cb_type) & military::cb_flag::is_not_constructing_cb) != 0)
 							continue; // can only add a constructable cb this way
 
@@ -738,7 +740,8 @@ public:
 						break;
 					}
 				}
-				if(!cb_fabbed) {
+				bool full_occ_annex = military::is_conquest_annex_cb(state, c) && military::is_nation_fully_occupied(state, n);
+				if(!cb_fabbed && !full_occ_annex) {
 					text::add_line_with_condition(state, contents, "alice_wg_condition_7", !((state.world.cb_type_get_type_bits(c) & military::cb_flag::is_not_constructing_cb) != 0));
 					auto totalpop = state.world.nation_get_demographics(state.local_player_nation, demographics::total);
 					auto jingoism_perc = totalpop > 0 ? state.world.nation_get_demographics(state.local_player_nation, demographics::to_key(state, state.culture_definitions.jingoism)) / totalpop : 0.0f;

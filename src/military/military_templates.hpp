@@ -348,11 +348,11 @@ float estimate_reinforcement(const sys::state& state, dcon::regiment_id regiment
 	auto combined = reinf_fufillment * reinforcement_mods;
 	float newstr;
 	float curstr = state.world.regiment_get_strength(regiment);
-	auto pop_size = state.world.pop_get_size(pop);
+	auto pop_size = pop ? state.world.pop_get_size(pop) : 0.0f;
 	float pending_reinf = state.world.regiment_get_total_pending_reinforcement(regiment);
 	if constexpr(cap_rule == reinforcement_cap::capped_at_max_strength) {
 		combined = std::min(combined, 1.0f - (curstr + pending_reinf)); // Can only reinforce up to the amount of missing strength
-		auto limit_fraction = std::max(state.defines.alice_full_reinforce, std::min(1.0f, pop_size / state.defines.pop_size_per_regiment));
+		auto limit_fraction = pop ? std::max(state.defines.alice_full_reinforce, std::min(1.0f, pop_size / state.defines.pop_size_per_regiment)) : 1.0f;
 		newstr = std::min(curstr + combined, limit_fraction);
 		return std::max(newstr - curstr, 0.0f); 
 	} else if constexpr(cap_rule == reinforcement_cap::uncapped) {

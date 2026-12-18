@@ -517,7 +517,7 @@ unit_construction_data explain_land_unit_construction(
 	sys::state& state,
 	dcon::province_land_construction_id construction
 ) {
-	auto province = state.world.pop_get_province_from_pop_location(state.world.province_land_construction_get_pop(construction));
+	auto province = construction_get_location(state, construction);
 	auto owner = state.world.province_get_nation_from_province_ownership(province);
 	auto local_zone = state.world.province_get_state_membership(province);
 	auto unit_type = state.world.province_land_construction_get_type(construction);
@@ -1205,10 +1205,14 @@ void advance_constructions_progress(sys::state& state) {
 			purchased += std::min(purchased_amount, cost_amount); // Dont count excess goods which aren't needed
 		});
 
-		float construction_days_progress = economy::construction_progress(state, construction.id);
-		float goods_progress = (total_required == 0.0f ? 1.0f : purchased / total_required);
-		if(goods_progress > construction_days_progress) {
+		if constexpr(std::is_same_v<decltype(c), dcon::province_land_construction_id>) {
 			construction.set_construction_days(construction.get_construction_days() + 1);
+		} else {
+			float construction_days_progress = economy::construction_progress(state, construction.id);
+			float goods_progress = (total_required == 0.0f ? 1.0f : purchased / total_required);
+			if(goods_progress > construction_days_progress) {
+				construction.set_construction_days(construction.get_construction_days() + 1);
+			}
 		}
 	});
 }
@@ -1246,16 +1250,46 @@ void resolve_constructions(sys::state& state) {
 			economy::commodity_set actual_cost = construction_get_actual_build_cost(state, con);
 			const economy::commodity_amounts& current_purchased = construction_get_purchased_goods(state, con);
 
-			for(uint32_t i = 0; i < economy::commodity_set::set_size; ++i) {
-				if(actual_cost.commodity_type[i]) {
-					if(current_purchased[i] < actual_cost.commodity_amounts[i]) {
-						return false;
+			if constexpr(std::is_same_v<decltype(con), dcon::province_land_construction_id>) {
+				float missing_cash_cost = 0.0f;
+				auto location = construction_get_location(state, con);
+				auto state_inst = state.world.province_get_state_membership(location);
+				auto market = state.world.state_instance_get_market_from_local_market(state_inst);
+				for(uint32_t i = 0; i < economy::commodity_set::set_size; ++i) {
+					auto cid = actual_cost.commodity_type[i];
+					if(cid) {
+						if(current_purchased[i] < actual_cost.commodity_amounts[i]) {
+							float missing = actual_cost.commodity_amounts[i] - current_purchased[i];
+							float price = market ? state.world.market_get_price(market, cid) : state.world.commodity_get_cost(cid);
+							if(price <= 0.0f) {
+								price = state.world.commodity_get_cost(cid);
+							}
+							missing_cash_cost += missing * price * 1.5f;
+						}
+					} else {
+						break;
 					}
-				} else {
-					break;
 				}
+				if(missing_cash_cost > 0.0f) {
+					if(state.world.nation_get_treasury(owner) >= missing_cash_cost) {
+						state.world.nation_set_treasury(owner, state.world.nation_get_treasury(owner) - missing_cash_cost);
+						return true;
+					}
+					return false;
+				}
+				return true;
+			} else {
+				for(uint32_t i = 0; i < economy::commodity_set::set_size; ++i) {
+					if(actual_cost.commodity_type[i]) {
+						if(current_purchased[i] < actual_cost.commodity_amounts[i]) {
+							return false;
+						}
+					} else {
+						break;
+					}
+				}
+				return true;
 			}
-			return true;
 		}();
 		if(construction_ready) {
 			dcon::province_id location = construction_get_location(state, con);
@@ -1271,7 +1305,9 @@ void resolve_constructions(sys::state& state) {
 
 				a.set_controller_from_army_control(owner);
 				state.world.try_create_army_membership(new_reg, a);
-				state.world.try_create_regiment_source(new_reg, pop);
+				if(pop && state.world.pop_get_poptype(pop) == state.culture_definitions.soldiers) {
+					state.world.try_create_regiment_source(new_reg, pop);
+				}
 				military::army_arrives_in_province(state, a, location, military::crossing_type::none);
 				military::move_land_to_merge(state, owner, a, location, template_prov);
 

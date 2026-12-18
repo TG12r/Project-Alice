@@ -927,12 +927,20 @@ bool can_start_land_unit_construction(sys::state& state, dcon::nation_id source,
 		return assertive_identity<VALIDATE>(false);
 
 	if(state.military_definitions.unit_base_definitions[type].is_land) {
-		/*
-		Each soldier pop can only support so many regiments (including under construction and rebel regiments)
-		If the unit is culturally restricted, there must be an available primary culture/accepted culture soldier pop with space
-		*/
-		auto soldier = military::find_available_soldier(state, location, soldier_culture);
-		return assertive_identity<VALIDATE>(bool(soldier));
+		float mp_cost = military::land_unit_manpower_cost(state, source, type);
+		if(state.world.nation_get_manpower(source) < mp_cost) {
+			return assertive_identity<VALIDATE>(false);
+		}
+		float cash_cost = military::land_unit_cash_cost(state, source, location, type);
+		if(state.world.nation_get_treasury(source) < cash_cost) {
+			return assertive_identity<VALIDATE>(false);
+		}
+		// Need at least one pop in the province to anchor the DCON construction link
+		auto pops = state.world.province_get_pop_location(location);
+		if(pops.begin() == pops.end()) {
+			return assertive_identity<VALIDATE>(false);
+		}
+		return assertive_identity<VALIDATE>(true);
 	} else {
 		return assertive_identity<VALIDATE>(false);
 	}
@@ -942,17 +950,33 @@ template bool can_start_land_unit_construction<false>(sys::state& state, dcon::n
 
 
 void execute_start_land_unit_construction(sys::state& state, dcon::nation_id source, dcon::province_id location, dcon::culture_id soldier_culture, dcon::unit_type_id type, dcon::province_id template_province) {
-	auto soldier = military::find_available_soldier(state, location, soldier_culture);
-	auto c = fatten(state.world, state.world.try_create_province_land_construction(soldier, source));
+	auto anchor_pop = military::find_available_soldier(state, location, soldier_culture);
+	if(!anchor_pop) {
+		for(auto pl : state.world.province_get_pop_location(location)) {
+			anchor_pop = pl.get_pop().id;
+			break;
+		}
+	}
+	if(!anchor_pop) {
+		return;
+	}
+	float mp_cost = military::land_unit_manpower_cost(state, source, type);
+	float cash_cost = military::land_unit_cash_cost(state, source, location, type);
+	state.world.nation_set_manpower(source, std::max(0.0f, state.world.nation_get_manpower(source) - mp_cost));
+	military::apply_manpower_demographic_drain(state, source, mp_cost);
+	state.world.nation_set_treasury(source, state.world.nation_get_treasury(source) - cash_cost);
+
+	auto c = fatten(state.world, state.world.try_create_province_land_construction(anchor_pop, source));
 	auto& fufilled_goods = c.get_purchased_goods();
 	const auto& build_cost = state.military_definitions.unit_base_definitions[type].build_cost;
 	for(uint32_t i = 0; i < build_cost.set_size; i++) {
 		fufilled_goods[i] = 0.0f;
 
 	}
-	c.set_start_date(state.current_date);
 	c.set_type(type);
+	c.set_start_date(state.current_date);
 	c.set_template_province(template_province);
+	c.set_target_province(location);
 	c.set_construction_days(0);
 }
 
@@ -1003,14 +1027,18 @@ bool can_cancel_land_unit_construction(sys::state& state, dcon::nation_id source
 }
 void execute_cancel_land_unit_construction(sys::state& state, dcon::nation_id source, dcon::province_id location, dcon::culture_id soldier_culture, dcon::unit_type_id type) {
 	dcon::province_land_construction_id c;
-	for(auto pop : state.world.province_get_pop_location(location)) {
-		for(auto lc : pop.get_pop().get_province_land_construction()) {
-			if(lc.get_type() == type) {
-				c = lc.id;
-			}
+	for(auto lc : state.world.nation_get_province_land_construction(source)) {
+		if(economy::construction_get_location(state, lc.id) == location && lc.get_type() == type) {
+			c = lc.id;
+			break;
 		}
 	}
-	economy::delete_unit_construction<economy::construction_completed::no>(state, c);
+	if(c) {
+		economy::delete_unit_construction<economy::construction_completed::no>(state, c);
+		float max_mp = state.world.nation_get_max_manpower(source);
+		float cur_mp = state.world.nation_get_manpower(source);
+		state.world.nation_set_manpower(source, std::min(max_mp, cur_mp + military::land_unit_manpower_cost(state, source, type)));
+	}
 }
 
 void delete_factory(sys::state& state, dcon::nation_id source, dcon::factory_id f) {
@@ -3679,15 +3707,21 @@ bool can_add_war_goal(sys::state& state, dcon::nation_id source, dcon::war_id w,
 			if((state.world.cb_type_get_type_bits(cb_type) & military::cb_flag::is_not_constructing_cb) != 0)
 				return false; // can only add a constructable cb this way
 
-			auto totalpop = state.world.nation_get_demographics(source, demographics::total);
-			auto jingoism_perc = totalpop > 0 ? state.world.nation_get_demographics(source, demographics::to_key(state, state.culture_definitions.jingoism)) / totalpop : 0.0f;
+			bool full_occ_annex = state.world.nation_get_is_player_controlled(source)
+				&& military::is_conquest_annex_cb(state, cb_type)
+				&& military::is_nation_fully_occupied(state, target);
 
-			if(state.world.war_get_is_great(w)) {
-				if(jingoism_perc < state.defines.wargoal_jingoism_requirement * state.defines.gw_wargoal_jingoism_requirement_mod)
-					return false;
-			} else {
-				if(jingoism_perc < state.defines.wargoal_jingoism_requirement)
-					return false;
+			if(!full_occ_annex) {
+				auto totalpop = state.world.nation_get_demographics(source, demographics::total);
+				auto jingoism_perc = totalpop > 0 ? state.world.nation_get_demographics(source, demographics::to_key(state, state.culture_definitions.jingoism)) / totalpop : 0.0f;
+
+				if(state.world.war_get_is_great(w)) {
+					if(jingoism_perc < state.defines.wargoal_jingoism_requirement * state.defines.gw_wargoal_jingoism_requirement_mod)
+						return false;
+				} else {
+					if(jingoism_perc < state.defines.wargoal_jingoism_requirement)
+						return false;
+				}
 			}
 		}
 	}

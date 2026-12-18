@@ -263,8 +263,10 @@ void state::on_resize(int32_t x, int32_t y, window::window_state win_state) {
 void state::on_key_down(virtual_key keycode, key_modifiers mod) {
 	if(is_ctrl(keycode))
 		ui_state.ctrl_held_down = true;
-	if(is_shift(keycode))
+	if(is_shift(keycode)) {
 		ui_state.shift_held_down = true;
+		ui_state.last_tooltip = nullptr;
+	}
 	if(keycode == virtual_key::ESCAPE && ui_state.current_drag_and_drop_data_type != ui::drag_and_drop_data::none) {
 		ui_state.current_drag_and_drop_data_type = ui::drag_and_drop_data::none;
 		return;
@@ -276,8 +278,10 @@ void state::on_key_down(virtual_key keycode, key_modifiers mod) {
 void state::on_key_up(virtual_key keycode, key_modifiers mod) {
 	if(is_ctrl(keycode))
 		ui_state.ctrl_held_down = false;
-	if(is_shift(keycode))
+	if(is_shift(keycode)) {
 		ui_state.shift_held_down = false;
+		ui_state.last_tooltip = nullptr;
+	}
 
 	//TODO: move to according scenes
 	if(user_settings.wasd_for_map_movement) {
@@ -5194,6 +5198,7 @@ void state::single_game_tick() {
 			}
 		});
 		military::apply_daily_attrition(*this);
+		military::apply_daily_manpower_growth(*this);
 		// unit movement update should happen before supply routes update at minimum so routes can be immediately updated upon movement completion
 		military::update_movement(*this);
 

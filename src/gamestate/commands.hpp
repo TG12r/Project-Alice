@@ -860,6 +860,7 @@ bool can_cancel_naval_unit_construction(sys::state& state, dcon::nation_id sourc
 
 void cancel_land_unit_construction(sys::state& state, dcon::nation_id source, dcon::province_id location, dcon::culture_id soldier_culture, dcon::unit_type_id type);
 bool can_cancel_land_unit_construction(sys::state& state, dcon::nation_id source, dcon::province_id location, dcon::culture_id soldier_culture, dcon::unit_type_id type);
+void execute_cancel_land_unit_construction(sys::state& state, dcon::nation_id source, dcon::province_id location, dcon::culture_id soldier_culture, dcon::unit_type_id type);
 
 void delete_factory(sys::state& state, dcon::nation_id source, dcon::factory_id f);
 bool can_delete_factory(sys::state& state, dcon::nation_id source, dcon::factory_id f);

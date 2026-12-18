@@ -1944,10 +1944,13 @@ public:
 			if(def.is_land != std::is_same_v<T, dcon::army_id>)
 				continue;
 			if constexpr(std::is_same_v<T, dcon::army_id>) {
-				for(const auto c : state.world.in_culture) {
-					if(command::can_start_land_unit_construction<false>(state, state.local_player_nation, p, c, utid)) {
-						no_possible_units = false;
-					}
+				auto disarm = state.world.nation_get_disarmed_until(state.local_player_nation);
+				auto pops = state.world.province_get_pop_location(p);
+				if(state.world.province_get_nation_from_province_ownership(p) == state.local_player_nation
+				&& state.world.province_get_nation_from_province_control(p) == state.local_player_nation
+				&& !(disarm && state.current_date < disarm)
+				&& pops.begin() != pops.end()) {
+					no_possible_units = false;
 				}
 			} else {
 				no_possible_units = !command::can_start_naval_unit_construction(state, state.local_player_nation, p, utid);
@@ -1973,28 +1976,20 @@ public:
 			if(def.is_land != std::is_same_v<T, dcon::army_id>)
 				continue;
 			if constexpr(std::is_same_v<T, dcon::army_id>) {
-				for(const auto c : state.world.in_culture) {
-					if(command::can_start_land_unit_construction<false>(state, state.local_player_nation, p, c, utid)) {
-						for(auto pl : state.world.province_get_pop_location_as_province(p)) {
-							if(pl.get_pop().get_culture() == c) {
-								if(pl.get_pop().get_poptype() == state.culture_definitions.soldiers && state.world.pop_get_size(pl.get_pop()) >= state.defines.pop_min_size_for_regiment) {
-									disabled = false;
-									break;
-								}
-							}
-						}
-					} else {
-						//not disabled when there are constructions
-						for(auto pl : state.world.province_get_pop_location_as_province(p)) {
-							auto lc = pl.get_pop().get_province_land_construction();
-							if(lc.begin() != lc.end()) {
-								disabled = false;
-								break;
-							}
+				auto disarm = state.world.nation_get_disarmed_until(state.local_player_nation);
+				auto pops = state.world.province_get_pop_location(p);
+				if(state.world.province_get_nation_from_province_ownership(p) == state.local_player_nation
+				&& state.world.province_get_nation_from_province_control(p) == state.local_player_nation
+				&& !(disarm && state.current_date < disarm)
+				&& pops.begin() != pops.end()) {
+					disabled = false;
+				} else {
+					for(auto lc : state.world.nation_get_province_land_construction(state.local_player_nation)) {
+						if(economy::construction_get_location(state, lc.id) == p) {
+							disabled = false;
+							break;
 						}
 					}
-					if(!disabled)
-						break;
 				}
 			} else {
 				disabled = !command::can_start_naval_unit_construction(state, state.local_player_nation, p, utid);

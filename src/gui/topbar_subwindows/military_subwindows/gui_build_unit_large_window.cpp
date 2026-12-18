@@ -64,21 +64,161 @@ public:
 	}
 };
 
+static void add_land_unit_cost_tooltip(sys::state& state, text::columnar_layout& contents, dcon::nation_id n, dcon::province_id p, dcon::unit_type_id utid) {
+	if(!n || !utid || uint32_t(utid.index()) >= state.military_definitions.unit_base_definitions.size()) {
+		return;
+	}
+	auto const& def = state.military_definitions.unit_base_definitions[utid];
+	if(!def.is_land) {
+		return;
+	}
+
+	float base_mp = military::regiment_manpower_cost(state);
+	float role_mp = military::unit_base_manpower_cost(state, utid);
+	float role_mp_mult = base_mp > 0.0f ? (role_mp / base_mp) : 1.0f;
+	float size_mp_mult = military::army_overextension_manpower_multiplier(state, n);
+	float mp_cost = military::land_unit_manpower_cost(state, n, utid);
+	float cur_mp = state.world.nation_get_manpower(n);
+
+	float cash_cost = military::land_unit_cash_cost(state, n, p, utid);
+	float cur_cash = state.world.nation_get_treasury(n);
+	float tech_mult = military::unit_tech_cost_multiplier(state, n, utid);
+	float size_cash_mult = military::army_overextension_cash_multiplier(state, n);
+
+	auto box = text::open_layout_box(contents, 0);
+	text::add_to_layout_box(state, contents, box, std::string_view("Manpower: "));
+	text::add_to_layout_box(state, contents, box, text::format_wholenum(int32_t(mp_cost)));
+	text::add_to_layout_box(state, contents, box, std::string_view(" | Cash: "));
+	text::add_to_layout_box(state, contents, box, text::format_money(cash_cost));
+	if(tech_mult > 1.01f || size_cash_mult > 1.01f) {
+		text::add_line_break_to_layout_box(state, contents, box);
+		text::add_to_layout_box(state, contents, box, std::string_view("Tech: x"));
+		text::add_to_layout_box(state, contents, box, text::format_float(tech_mult, 2));
+		text::add_to_layout_box(state, contents, box, std::string_view(" | Army Size: x"));
+		text::add_to_layout_box(state, contents, box, text::format_float(size_cash_mult, 2));
+	}
+	if(cur_mp < mp_cost) {
+		text::add_line_break_to_layout_box(state, contents, box);
+		text::add_to_layout_box(state, contents, box, std::string_view("Missing Manpower: "), text::text_color::red);
+		text::add_to_layout_box(state, contents, box, text::format_wholenum(int32_t(std::ceil(mp_cost - cur_mp))), text::text_color::red);
+		text::add_to_layout_box(state, contents, box, std::string_view(" (have "), text::text_color::red);
+		text::add_to_layout_box(state, contents, box, text::format_wholenum(int32_t(cur_mp)), text::text_color::red);
+		text::add_to_layout_box(state, contents, box, std::string_view(")"), text::text_color::red);
+	}
+	if(cur_cash < cash_cost) {
+		text::add_line_break_to_layout_box(state, contents, box);
+		text::add_to_layout_box(state, contents, box, std::string_view("Missing Cash: "), text::text_color::red);
+		text::add_to_layout_box(state, contents, box, text::format_money(cash_cost - cur_cash), text::text_color::red);
+		text::add_to_layout_box(state, contents, box, std::string_view(" (have "), text::text_color::red);
+		text::add_to_layout_box(state, contents, box, text::format_money(cur_cash), text::text_color::red);
+		text::add_to_layout_box(state, contents, box, std::string_view(")"), text::text_color::red);
+	}
+
+	if(!state.ui_state.shift_held_down) {
+		text::add_line_break_to_layout_box(state, contents, box);
+		text::add_to_layout_box(state, contents, box, std::string_view("Hold [Shift] for detailed cost & materials breakdown"), text::text_color::yellow);
+	} else {
+		dcon::market_id market;
+		if(p) {
+			auto state_inst = state.world.province_get_state_membership(p);
+			market = state.world.state_instance_get_market_from_local_market(state_inst);
+		}
+		float goods_value = 0.0f;
+		for(uint32_t i = 0; i < economy::commodity_set::set_size; ++i) {
+			auto cid = def.build_cost.commodity_type[i];
+			if(!cid) break;
+			float price = market ? state.world.market_get_price(market, cid) : state.world.commodity_get_cost(cid);
+			if(price <= 0.0f) {
+				price = state.world.commodity_get_cost(cid);
+			}
+			goods_value += def.build_cost.commodity_amounts[i] * price;
+		}
+		float base_cash = std::max(25.0f, goods_value * 0.5f);
+		float spec_cash_mult = 1.0f;
+		if(utid == state.military_definitions.irregular) {
+			spec_cash_mult = 0.75f;
+		} else if(def.type == military::unit_type::special) {
+			spec_cash_mult = 1.30f;
+		} else if(def.type == military::unit_type::infantry && def.primary_culture) {
+			spec_cash_mult = 1.25f;
+		}
+
+		text::add_line_break_to_layout_box(state, contents, box);
+		text::add_to_layout_box(state, contents, box, std::string_view("--- Cost Breakdown ---"), text::text_color::gold);
+		text::add_line_break_to_layout_box(state, contents, box);
+		text::add_to_layout_box(state, contents, box, std::string_view("Manpower: Base "));
+		text::add_to_layout_box(state, contents, box, text::format_wholenum(int32_t(base_mp)));
+		text::add_to_layout_box(state, contents, box, std::string_view(" x Role x"));
+		text::add_to_layout_box(state, contents, box, text::format_float(role_mp_mult, 2));
+		text::add_to_layout_box(state, contents, box, std::string_view(" x Size x"));
+		text::add_to_layout_box(state, contents, box, text::format_float(size_mp_mult, 2));
+		text::add_to_layout_box(state, contents, box, std::string_view(" = "));
+		text::add_to_layout_box(state, contents, box, text::format_wholenum(int32_t(mp_cost)));
+
+		text::add_line_break_to_layout_box(state, contents, box);
+		text::add_to_layout_box(state, contents, box, std::string_view("Upfront Cash: 50% Goods ("));
+		text::add_to_layout_box(state, contents, box, text::format_money(base_cash));
+		text::add_to_layout_box(state, contents, box, std::string_view(") x Role x"));
+		text::add_to_layout_box(state, contents, box, text::format_float(spec_cash_mult, 2));
+		text::add_to_layout_box(state, contents, box, std::string_view(" x Tech x"));
+		text::add_to_layout_box(state, contents, box, text::format_float(tech_mult, 2));
+		text::add_to_layout_box(state, contents, box, std::string_view(" x Size x"));
+		text::add_to_layout_box(state, contents, box, text::format_float(size_cash_mult, 2));
+		text::add_to_layout_box(state, contents, box, std::string_view(" = "));
+		text::add_to_layout_box(state, contents, box, text::format_money(cash_cost));
+
+		text::add_line_break_to_layout_box(state, contents, box);
+		text::add_to_layout_box(state, contents, box, std::string_view("Required Goods (bought during training):"), text::text_color::light_blue);
+		for(uint32_t i = 0; i < economy::commodity_set::set_size; ++i) {
+			auto cid = def.build_cost.commodity_type[i];
+			if(!cid) break;
+			float amt = def.build_cost.commodity_amounts[i];
+			float price = market ? state.world.market_get_price(market, cid) : state.world.commodity_get_cost(cid);
+			if(price <= 0.0f) {
+				price = state.world.commodity_get_cost(cid);
+			}
+			text::add_line_break_to_layout_box(state, contents, box);
+			text::add_to_layout_box(state, contents, box, std::string_view("  "));
+			text::add_to_layout_box(state, contents, box, state.world.commodity_get_name(cid));
+			text::add_to_layout_box(state, contents, box, std::string_view(": "));
+			text::add_to_layout_box(state, contents, box, text::format_float(amt, 1));
+			text::add_to_layout_box(state, contents, box, std::string_view(" x "));
+			text::add_to_layout_box(state, contents, box, text::format_money(price));
+			text::add_to_layout_box(state, contents, box, std::string_view(" = "));
+			text::add_to_layout_box(state, contents, box, text::format_money(amt * price));
+		}
+
+		text::add_line_break_to_layout_box(state, contents, box);
+		text::add_to_layout_box(state, contents, box, std::string_view("Fallback if goods unavailable: 1.5x cash at completion (up to "), text::text_color::yellow);
+		text::add_to_layout_box(state, contents, box, text::format_money(goods_value * 1.5f), text::text_color::yellow);
+		text::add_to_layout_box(state, contents, box, std::string_view(")"), text::text_color::yellow);
+	}
+	text::close_layout_box(contents, box);
+}
+
 class unit_build_button : public tinted_button_element_base {
 public:
 	bool is_navy = false;
 
 	void on_update(sys::state& state) noexcept override {
-		auto content = retrieve<buildable_unit_entry_info>(state, parent);
-		color = sys::pack_color(255, 255, 255);
-		if(is_navy == false && std::max(state.defines.alice_full_reinforce, state.world.pop_get_size(content.pop_info) / state.defines.pop_size_per_regiment) < 1.f) {
-			color = sys::pack_color(255, 196, 196);
-			if(state.user_settings.color_blind_mode == sys::color_blind_mode::deutan || state.user_settings.color_blind_mode == sys::color_blind_mode::protan) {
-				color = sys::pack_color(255, 100, 255); //remap to blue
-			} else if(state.user_settings.color_blind_mode == sys::color_blind_mode::achroma) {
-				color = sys::pack_color(196, 196, 196);
-			}
+		dcon::nation_id n = retrieve<dcon::nation_id>(state, parent);
+		if(!n) {
+			n = state.local_player_nation;
 		}
+		auto content = retrieve<buildable_unit_entry_info>(state, parent);
+		dcon::unit_type_id utid = content.utid ? content.utid : retrieve<dcon::unit_type_id>(state, parent);
+		dcon::province_id p = retrieve<dcon::province_id>(state, parent);
+
+		if(is_navy) {
+			disabled = !command::can_start_naval_unit_construction(state, n, p, utid);
+		} else {
+			dcon::culture_id c = retrieve<dcon::culture_id>(state, parent);
+			if(!c) {
+				c = state.world.nation_get_primary_culture(n);
+			}
+			disabled = !command::can_start_land_unit_construction<false>(state, n, p, c, utid);
+		}
+		color = disabled ? sys::pack_color(130, 130, 130) : sys::pack_color(255, 255, 255);
 	}
 
 	void button_action(sys::state& state) noexcept override {
@@ -92,6 +232,9 @@ public:
 			}
 		} else {
 			dcon::culture_id c = retrieve<dcon::culture_id>(state, parent);
+			if(!c) {
+				c = state.world.nation_get_primary_culture(n);
+			}
 			if(command::can_start_land_unit_construction<false>(state, n, p, c, utid)) {
 				command::start_land_unit_construction(state, n, p, c, utid);
 			}
@@ -107,10 +250,11 @@ public:
 		dcon::province_id p = retrieve<dcon::province_id>(state, parent);
 		text::add_line(state, contents, "military_build_unit_tooltip", text::variable_type::name, state.military_definitions.unit_base_definitions[utid].name, text::variable_type::loc, state.world.province_get_name(p));
 		if(!is_navy) {
-			buildable_unit_entry_info info = retrieve< buildable_unit_entry_info>(state, parent);
-			if(std::max(state.defines.alice_full_reinforce, state.world.pop_get_size(info.pop_info) / state.defines.pop_size_per_regiment) < 1.f) {
+			buildable_unit_entry_info info = retrieve<buildable_unit_entry_info>(state, parent);
+			if(info.pop_info && std::max(state.defines.alice_full_reinforce, state.world.pop_get_size(info.pop_info) / state.defines.pop_size_per_regiment) < 1.f) {
 				text::add_line(state, contents, "understaffed_regiment", text::variable_type::value, text::format_wholenum(int32_t(state.world.pop_get_size(info.pop_info))));
 			}
+			add_land_unit_cost_tooltip(state, contents, state.local_player_nation, p, utid);
 		}
 		ui::display_unit_stats(state, contents, state.local_player_nation, utid);
 	}
@@ -280,6 +424,11 @@ public:
 	}
 
 	void update_tooltip(sys::state& state, int32_t x, int32_t y, text::columnar_layout& contents) noexcept override {
+		if(unit_type && uint32_t(unit_type.index()) < state.military_definitions.unit_base_definitions.size()
+		&& state.military_definitions.unit_base_definitions[unit_type].is_land) {
+			auto cap = state.world.nation_get_capital(state.local_player_nation);
+			add_land_unit_cost_tooltip(state, contents, state.local_player_nation, cap, unit_type);
+		}
 		ui::display_unit_stats(state, contents, state.local_player_nation, unit_type);
 		if(!(state.world.nation_get_active_unit(state.local_player_nation, unit_type) && state.military_definitions.unit_base_definitions[unit_type].active)) {
 			for(const auto inv : state.world.in_invention) {
@@ -412,12 +561,11 @@ public:
 				if(pop_size) pop_size->set_text(state, "");
 				if(brigades) brigades->set_text(state, "");
 			} else {
-				pop_size_text = text::format_float(state.world.pop_get_size(content.pop_info) / 1000, 1);
+				float psize = content.pop_info ? state.world.pop_get_size(content.pop_info) : 0.0f;
+				pop_size_text = text::format_float(psize / 1000.0f, 1);
 				int num_of_brigades = 0;
 
-				state.world.pop_get_province_from_pop_location(content.pop_info);
-
-				for(auto pl : state.world.province_get_pop_location_as_province(state.world.pop_get_province_from_pop_location(content.pop_info))) {
+				for(auto pl : state.world.province_get_pop_location_as_province(content.province_info)) {
 					if(pl.get_pop().get_poptype() == state.culture_definitions.soldiers) {
 						for(auto i : state.world.pop_get_regiment_source(pl.get_pop())) {
 							num_of_brigades += 1;
@@ -431,7 +579,7 @@ public:
 
 				text::substitution_map p;
 				text::add_to_substitution_map(p, text::variable_type::x, num_of_brigades);
-				text::add_to_substitution_map(p, text::variable_type::y, military::regiments_max_possible_from_province(state, state.world.pop_get_province_from_pop_location(content.pop_info)));
+				text::add_to_substitution_map(p, text::variable_type::y, military::regiments_max_possible_from_province(state, content.province_info));
 				if(brigades) brigades->set_text(state, text::resolve_string_substitution(state, "unit_build_unit_brigades", p));
 			}
 			//province
@@ -440,7 +588,9 @@ public:
 			if(build_button) build_button->is_navy = content.is_navy;
 			if(content.is_navy == false) {
 				if(build_button) build_button->frame = 0;
-				auto culture_id = state.world.pop_get_culture(content.pop_info);
+				auto culture_id = content.pop_info
+					? state.world.pop_get_culture(content.pop_info)
+					: state.world.nation_get_primary_culture(state.local_player_nation);
 				auto culture_content = text::produce_simple_string(state, culture_id.get_name());
 				auto unit_type_name = text::produce_simple_string(state, udef.name);
 				if(unit_name) {
@@ -486,7 +636,10 @@ public:
 
 	message_result get(sys::state& state, Cyto::Any& payload) noexcept override {
 		if(payload.holds_type<dcon::culture_id>()) {
-			payload.emplace<dcon::culture_id>(state.world.pop_get_culture(content.pop_info).id);
+			auto c = content.pop_info
+				? state.world.pop_get_culture(content.pop_info).id
+				: state.world.nation_get_primary_culture(state.local_player_nation);
+			payload.emplace<dcon::culture_id>(c);
 			return message_result::consumed;
 		} else if(payload.holds_type<dcon::province_id>()) {
 			payload.emplace<dcon::province_id>(content.province_info);
@@ -524,37 +677,35 @@ public:
 		std::vector<dcon::modifier_const_fat_id> continent_list;
 		std::vector<buildable_unit_entry_info> list_of_possible_units;
 		if(is_navy == false) {
-			for(auto po : state.world.nation_get_province_ownership_as_nation(state.local_player_nation)) {
-				auto p = po.get_province();
-				state.world.for_each_culture([&](dcon::culture_id c) {
-					if(command::can_start_land_unit_construction<false>(state, state.local_player_nation, p, c, utid)) {
-						buildable_unit_entry_info info;
-						info.utid = utid;
-						info.is_navy = false;
-						for(auto pl : state.world.province_get_pop_location_as_province(p)) {
-							if(pl.get_pop().get_culture() == c) {
-								if(pl.get_pop().get_poptype() == state.culture_definitions.soldiers && state.world.pop_get_size(pl.get_pop()) >= state.defines.pop_min_size_for_regiment) {
-									info.pop_info = pl.get_pop();
-									auto pop_possible = int16_t(military::regiments_possible_from_pop(state, pl.get_pop()));
-									const auto lc = pl.get_pop().get_province_land_construction_as_pop();
-									pop_possible -= int16_t(lc.end() - lc.begin());
-									const auto ar = pl.get_pop().get_regiment_source();
-									pop_possible -= int16_t(ar.end() - ar.begin());
-									info.num_possible += std::max(pop_possible, int16_t(0));
-									break;
-								}
-							}
-						}
-						info.province_info = p;
-						if(info.num_possible > 0) {
-							if(!std::count(continent_list.begin(), continent_list.end(), state.world.province_get_continent(p))) {
-								continent_list.push_back(state.world.province_get_continent(p));
-							}
-							info.continent = state.world.province_get_continent(p);
-							list_of_possible_units.push_back(info);
+			auto disarm = state.world.nation_get_disarmed_until(state.local_player_nation);
+			auto const& def = state.military_definitions.unit_base_definitions[utid];
+			bool unit_unlocked = (def.active || state.world.nation_get_active_unit(state.local_player_nation, utid)) && def.is_land;
+			if(unit_unlocked && !(disarm && state.current_date < disarm)) {
+				for(auto po : state.world.nation_get_province_ownership_as_nation(state.local_player_nation)) {
+					auto p = po.get_province();
+					if(state.world.province_get_nation_from_province_control(p) != state.local_player_nation)
+						continue;
+					auto pops = state.world.province_get_pop_location(p);
+					if(pops.begin() == pops.end())
+						continue;
+
+					buildable_unit_entry_info info;
+					info.utid = utid;
+					info.is_navy = false;
+					info.province_info = p;
+					info.num_possible = 1;
+					for(auto pl : state.world.province_get_pop_location_as_province(p)) {
+						if(pl.get_pop().get_poptype() == state.culture_definitions.soldiers) {
+							info.pop_info = pl.get_pop();
+							break;
 						}
 					}
-				});
+					if(!std::count(continent_list.begin(), continent_list.end(), state.world.province_get_continent(p))) {
+						continent_list.push_back(state.world.province_get_continent(p));
+					}
+					info.continent = state.world.province_get_continent(p);
+					list_of_possible_units.push_back(info);
+				}
 			}
 			group_info.pop_info = dcon::pop_id{};
 			group_info.province_info = dcon::province_id{};
@@ -568,17 +719,9 @@ public:
 					}
 				}
 				group_info.num_on_continent = num_units_on_con;
-				// pass 1 - put fully staffed regiments first
 				row_contents.push_back(group_info);
 				for(auto bu : list_of_possible_units) {
-					if(bu.continent == con && std::max(state.defines.alice_full_reinforce, state.world.pop_get_size(bu.pop_info) / state.defines.pop_size_per_regiment) >= 1.f) {
-						bu.continent = dcon::modifier_id{};
-						row_contents.push_back(bu);
-					}
-				}
-				// pass 2 - put the understaffed regiments AFTER
-				for(auto bu : list_of_possible_units) {
-					if(bu.continent == con && std::max(state.defines.alice_full_reinforce, state.world.pop_get_size(bu.pop_info) / state.defines.pop_size_per_regiment) < 1.f) {
+					if(bu.continent == con) {
 						bu.continent = dcon::modifier_id{};
 						row_contents.push_back(bu);
 					}
@@ -901,26 +1044,21 @@ public:
 			info.utid = utid;
 			info.province_info = p;
 			if(is_navy == false) {
-				state.world.for_each_culture([&](dcon::culture_id c) {
-					if(command::can_start_land_unit_construction<false>(state, state.local_player_nation, p, c, utid)) {
-						for(auto pl : state.world.province_get_pop_location_as_province(p)) {
-							if(pl.get_pop().get_culture() == c) {
-								if(pl.get_pop().get_poptype() == state.culture_definitions.soldiers && state.world.pop_get_size(pl.get_pop()) >= state.defines.pop_min_size_for_regiment) {
-									info.pop_info = pl.get_pop();
-									auto pop_possible = int16_t(military::regiments_possible_from_pop(state, pl.get_pop()));
-									const auto lc = pl.get_pop().get_province_land_construction_as_pop();
-									pop_possible -= int16_t(lc.end() - lc.begin());
-									const auto ar = pl.get_pop().get_regiment_source();
-									pop_possible -= int16_t(ar.end() - ar.begin());
-									info.num_possible += std::max(pop_possible, int16_t(0));
-									break;
-								}
-							}
+				auto disarm = state.world.nation_get_disarmed_until(state.local_player_nation);
+				auto pops = state.world.province_get_pop_location(p);
+				if(state.world.province_get_nation_from_province_ownership(p) == state.local_player_nation
+				&& state.world.province_get_nation_from_province_control(p) == state.local_player_nation
+				&& !(disarm && state.current_date < disarm)
+				&& pops.begin() != pops.end()) {
+					info.num_possible = 1;
+					for(auto pl : state.world.province_get_pop_location_as_province(p)) {
+						if(pl.get_pop().get_poptype() == state.culture_definitions.soldiers) {
+							info.pop_info = pl.get_pop();
+							break;
 						}
-						if(info.num_possible > 0)
-							row_contents.push_back(info);
 					}
-				});
+					row_contents.push_back(info);
+				}
 			} else if(command::can_start_naval_unit_construction(state, state.local_player_nation, p, utid)) {
 				row_contents.push_back(info);
 			}

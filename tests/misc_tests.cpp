@@ -2,6 +2,11 @@
 #include "system_state.hpp"
 #include "date_interface.hpp"
 #include "cyto_any.hpp"
+#include "commands.hpp"
+#include "military.hpp"
+#include "economy.hpp"
+#include "construction.hpp"
+#include "demographics.hpp"
 /*
 TEST_CASE("string pool tests", "[misc_tests]") {
 	std::unique_ptr<sys::state> state = std::make_unique<sys::state>();
@@ -224,4 +229,291 @@ TEST_CASE("cyto payload tests", "[misc_tests]") {
 		REQUIRE(!vp_payload.holds_type<double *>());
 		REQUIRE(any_cast<void *>(vp_payload) == (void *)nullptr);
 	}
+}
+
+TEST_CASE("manpower recruitment system", "[misc_tests]") {
+	std::unique_ptr<sys::state> state = std::make_unique<sys::state>();
+	state->current_scene.game_in_progress = true;
+	state->defines.pop_min_size_for_regiment = 1000.0f;
+
+	auto cul = state->world.create_culture();
+	auto farmer_type = state->world.create_pop_type();
+	state->world.pop_type_set_strata(farmer_type, uint8_t(culture::pop_strata::poor));
+	auto soldier_type = state->world.create_pop_type();
+	state->culture_definitions.soldiers = soldier_type;
+
+	auto nat = state->world.create_nation();
+	state->world.nation_set_primary_culture(nat, cul);
+	state->world.nation_set_military_spending(nat, int8_t(100));
+	state->world.nation_set_treasury(nat, 5000.0f);
+
+	auto prov = state->world.create_province();
+	state->world.force_create_province_ownership(prov, nat);
+	state->world.force_create_province_control(prov, nat);
+	state->world.province_set_is_owner_core(prov, true);
+
+	// Two small pops (neither >= 1000 soldiers), total 100,000 farmers + 500 soldiers
+	auto pop1 = state->world.create_pop();
+	state->world.pop_set_poptype(pop1, farmer_type);
+	state->world.pop_set_culture(pop1, cul);
+	state->world.pop_set_size(pop1, 100000.0f);
+	state->world.force_create_pop_location(pop1, prov);
+
+	auto pop2 = state->world.create_pop();
+	state->world.pop_set_poptype(pop2, soldier_type);
+	state->world.pop_set_culture(pop2, cul);
+	state->world.pop_set_size(pop2, 500.0f);
+	state->world.force_create_pop_location(pop2, prov);
+
+	military::update_nation_manpower(*state, nat);
+	// 100500 * 0.025 + 500 * 0.5 = 2512.5 + 250 = 2762.5
+	REQUIRE(state->world.nation_get_max_manpower(nat) == Approx(2762.5f));
+	REQUIRE(state->world.nation_get_manpower(nat) == Approx(2762.5f * 0.50f));
+	float base_gain = state->world.nation_get_monthly_manpower_gain(nat);
+	REQUIRE(base_gain == Approx((2762.5f / 180.0f) * 1.5f));
+
+	// Daily growth increases manpower up to max
+	float before_mp = state->world.nation_get_manpower(nat);
+	military::apply_daily_manpower_growth(*state);
+	REQUIRE(state->world.nation_get_manpower(nat) > before_mp);
+
+	// Set up a land unit type
+	dcon::unit_type_id utid{ 0 };
+	state->military_definitions.unit_base_definitions.resize(1);
+	state->world.nation_resize_active_unit(1);
+	state->military_definitions.unit_base_definitions[utid].is_land = true;
+	state->military_definitions.unit_base_definitions[utid].active = true;
+
+	REQUIRE(command::can_start_land_unit_construction<false>(*state, nat, prov, cul, utid));
+
+	float mp_before_build = state->world.nation_get_manpower(nat);
+	float cash_before_build = state->world.nation_get_treasury(nat);
+	float pop1_before_build = state->world.pop_get_size(pop1);
+	command::execute_start_land_unit_construction(*state, nat, prov, cul, utid);
+
+	REQUIRE(state->world.nation_get_manpower(nat) == Approx(mp_before_build - military::regiment_manpower_cost(*state)));
+	REQUIRE(state->world.nation_get_treasury(nat) < cash_before_build);
+	REQUIRE(state->world.pop_get_size(pop1) < pop1_before_build);
+	REQUIRE(state->world.pop_get_size(pop1) >= 100.0f);
+
+	auto cons = state->world.nation_get_province_land_construction(nat);
+	REQUIRE(cons.begin() != cons.end());
+	for(auto lc : cons) {
+		REQUIRE(economy::construction_get_location(*state, lc.id) == prov);
+	}
+
+	// Cancelling refunds manpower
+	command::execute_cancel_land_unit_construction(*state, nat, prov, cul, utid);
+	REQUIRE(state->world.nation_get_manpower(nat) == Approx(mp_before_build));
+	REQUIRE(state->world.nation_get_province_land_construction(nat).begin() == state->world.nation_get_province_land_construction(nat).end());
+
+	// Construction days advance even when goods are missing (0 purchased)
+	state->world.nation_resize_modifier_values(sys::national_mod_offsets::count);
+	state->world.province_resize_modifier_values(sys::provincial_mod_offsets::count);
+	auto cid = state->world.create_commodity();
+	state->world.commodity_set_cost(cid, 10.0f);
+	state->military_definitions.unit_base_definitions[utid].build_time = 2;
+	state->military_definitions.unit_base_definitions[utid].build_cost.commodity_type[0] = cid;
+	state->military_definitions.unit_base_definitions[utid].build_cost.commodity_amounts[0] = 5.0f;
+
+	command::execute_start_land_unit_construction(*state, nat, prov, cul, utid);
+	economy::advance_constructions_progress(*state);
+	auto cons2 = state->world.nation_get_province_land_construction(nat);
+	REQUIRE(cons2.begin() != cons2.end());
+	for(auto lc : cons2) {
+		REQUIRE(lc.get_construction_days() == 1);
+	}
+
+	// Manpower-backed regiment without regiment_source survives apply_regiment_damage and end_mobilization
+	auto reg = military::create_new_regiment(*state, nat, utid);
+	auto army = state->world.create_army();
+	state->world.force_create_army_control(army, nat);
+	state->world.try_create_army_membership(reg, army);
+	REQUIRE(!state->world.regiment_get_pop_from_regiment_source(reg));
+
+	military::apply_regiment_damage(*state);
+	REQUIRE(state->world.regiment_is_valid(reg));
+
+	state->world.nation_set_is_mobilized(nat, true);
+	military::end_mobilization(*state, nat);
+	REQUIRE(state->world.regiment_is_valid(reg));
+
+	// Clean up cons2 directly so active + building counts are exact for scaling tests
+	std::vector<dcon::province_land_construction_id> to_del;
+	for(auto lc : state->world.nation_get_province_land_construction(nat)) {
+		to_del.push_back(lc.id);
+	}
+	for(auto id : to_del) {
+		state->world.delete_province_land_construction(id);
+	}
+
+	// Role-based manpower, tech cost scaling, and army-size overextension multipliers
+	dcon::unit_type_id inf_id = utid;
+	dcon::unit_type_id irreg_id{ 1 };
+	dcon::unit_type_id guard_id{ 2 };
+	dcon::unit_type_id art_id{ 3 };
+	dcon::unit_type_id special_id{ 4 };
+	state->military_definitions.unit_base_definitions.resize(5);
+	state->world.nation_resize_active_unit(5);
+	state->world.nation_resize_unit_stats(5);
+
+	state->military_definitions.irregular = irreg_id;
+	state->military_definitions.artillery = art_id;
+
+	for(uint8_t i = 0; i < 5; ++i) {
+		dcon::unit_type_id id{ i };
+		state->military_definitions.unit_base_definitions[id].is_land = true;
+		state->military_definitions.unit_base_definitions[id].active = true;
+		state->military_definitions.unit_base_definitions[id].attack_or_gun_power = 4.0f;
+		state->military_definitions.unit_base_definitions[id].defence_or_hull = 4.0f;
+		state->military_definitions.unit_base_definitions[id].default_organisation = 20;
+		state->military_definitions.unit_base_definitions[id].build_cost.commodity_type[0] = cid;
+		state->military_definitions.unit_base_definitions[id].build_cost.commodity_amounts[0] = 10.0f;
+	}
+	state->military_definitions.unit_base_definitions[inf_id].type = military::unit_type::infantry;
+	state->military_definitions.unit_base_definitions[inf_id].primary_culture = false;
+	state->military_definitions.unit_base_definitions[irreg_id].type = military::unit_type::infantry;
+	state->military_definitions.unit_base_definitions[guard_id].type = military::unit_type::infantry;
+	state->military_definitions.unit_base_definitions[guard_id].primary_culture = true;
+	state->military_definitions.unit_base_definitions[art_id].type = military::unit_type::support;
+	state->military_definitions.unit_base_definitions[special_id].type = military::unit_type::special;
+
+	REQUIRE(military::unit_base_manpower_cost(*state, special_id) == Approx(600.0f));
+	REQUIRE(military::unit_base_manpower_cost(*state, art_id) == Approx(750.0f));
+	REQUIRE(military::unit_base_manpower_cost(*state, irreg_id) == Approx(800.0f));
+	REQUIRE(military::unit_base_manpower_cost(*state, inf_id) == Approx(1000.0f));
+	REQUIRE(military::unit_base_manpower_cost(*state, guard_id) == Approx(1200.0f));
+
+	// Tech scaling
+	state->world.nation_set_recruitable_regiments(nat, uint16_t(10));
+	state->world.nation_set_active_regiments(nat, uint16_t(0));
+	state->world.nation_set_unit_stats(nat, inf_id, state->military_definitions.unit_base_definitions[inf_id]);
+	REQUIRE(military::unit_tech_cost_multiplier(*state, nat, inf_id) == Approx(1.0f));
+	float base_cash_cost = military::land_unit_cash_cost(*state, nat, prov, inf_id);
+
+	auto boosted_stats = state->military_definitions.unit_base_definitions[inf_id];
+	boosted_stats.attack_or_gun_power *= 2.0f;
+	boosted_stats.defence_or_hull *= 2.0f;
+	state->world.nation_set_unit_stats(nat, inf_id, boosted_stats);
+	REQUIRE(military::unit_tech_cost_multiplier(*state, nat, inf_id) > 1.25f);
+	REQUIRE(military::land_unit_cash_cost(*state, nat, prov, inf_id) > base_cash_cost * 1.25f);
+
+	auto extreme_stats = boosted_stats;
+	extreme_stats.attack_or_gun_power = 200.0f;
+	state->world.nation_set_unit_stats(nat, inf_id, extreme_stats);
+	REQUIRE(military::unit_tech_cost_multiplier(*state, nat, inf_id) == Approx(2.25f));
+
+	// Overextension anti-abuse scaling
+	REQUIRE(military::army_overextension_cash_multiplier(*state, nat) == Approx(1.0f));
+	REQUIRE(military::army_overextension_manpower_multiplier(*state, nat) == Approx(1.0f));
+
+	state->world.nation_set_active_regiments(nat, uint16_t(7)); // ratio = 0.70
+	REQUIRE(military::army_overextension_cash_multiplier(*state, nat) > 1.25f);
+	REQUIRE(military::army_overextension_manpower_multiplier(*state, nat) == Approx(1.0f));
+
+	state->world.nation_set_active_regiments(nat, uint16_t(12)); // ratio = 1.20
+	float high_cash_mult = military::army_overextension_cash_multiplier(*state, nat);
+	REQUIRE(high_cash_mult > 2.0f);
+	REQUIRE(high_cash_mult <= 2.5f);
+	REQUIRE(military::army_overextension_manpower_multiplier(*state, nat) == Approx(1.35f));
+
+	// Standing-army rotation drain reduces monthly gain by up to 40%
+	state->world.pop_set_size(pop1, 100000.0f);
+	state->world.pop_set_size(pop2, 500.0f);
+	military::update_nation_manpower(*state, nat);
+	REQUIRE(state->world.nation_get_monthly_manpower_gain(nat) == Approx(base_gain * 0.60f));
+
+	// War exhaustion manpower penalty
+	state->world.nation_set_war_exhaustion(nat, 50.0f);
+	REQUIRE(military::war_exhaustion_manpower_multiplier(*state, nat) == Approx(0.575f));
+	military::update_nation_manpower(*state, nat);
+	REQUIRE(state->world.nation_get_monthly_manpower_gain(nat) == Approx(base_gain * 0.60f * 0.575f));
+	state->world.nation_set_war_exhaustion(nat, 100.0f);
+	REQUIRE(military::war_exhaustion_manpower_multiplier(*state, nat) == Approx(0.15f));
+	state->world.nation_set_war_exhaustion(nat, 0.0f);
+
+	// Over-force-limit upkeep, reinforcement, and desertion penalties
+	state->world.nation_set_recruitable_regiments(nat, uint16_t(10));
+	state->world.nation_set_active_regiments(nat, uint16_t(10)); // 100%
+	REQUIRE(military::army_over_force_limit_upkeep_multiplier(*state, nat) == Approx(1.0f));
+	REQUIRE(military::army_over_force_limit_reinforce_multiplier(*state, nat) == Approx(1.0f));
+	REQUIRE(military::army_over_force_limit_desertion_rate(*state, nat) == Approx(0.0f));
+
+	state->world.nation_set_active_regiments(nat, uint16_t(15)); // 150%
+	REQUIRE(military::army_over_force_limit_upkeep_multiplier(*state, nat) == Approx(2.0f));
+	REQUIRE(military::army_over_force_limit_reinforce_multiplier(*state, nat) < 0.85f);
+	REQUIRE(military::army_over_force_limit_desertion_rate(*state, nat) > 0.01f);
+
+	state->world.nation_set_active_regiments(nat, uint16_t(25)); // 250%
+	REQUIRE(military::army_over_force_limit_upkeep_multiplier(*state, nat) == Approx(3.0f));
+	REQUIRE(military::army_over_force_limit_reinforce_multiplier(*state, nat) == Approx(0.50f));
+	REQUIRE(military::army_over_force_limit_desertion_rate(*state, nat) == Approx(0.05f));
+
+	// Demographic drain floor safety (never drops pops below 100)
+	auto tiny_nat = state->world.create_nation();
+	auto tiny_prov = state->world.create_province();
+	state->world.force_create_province_ownership(tiny_prov, tiny_nat);
+	state->world.province_set_is_owner_core(tiny_prov, true);
+	auto tiny_pop = state->world.create_pop();
+	state->world.pop_set_poptype(tiny_pop, farmer_type);
+	state->world.pop_set_size(tiny_pop, 120.0f);
+	state->world.force_create_pop_location(tiny_pop, tiny_prov);
+	military::apply_manpower_demographic_drain(*state, tiny_nat, 10000.0f);
+	REQUIRE(state->world.pop_get_size(tiny_pop) == Approx(100.0f));
+}
+
+TEST_CASE("annexation conquest infamy and full occupation", "[misc_tests]") {
+	std::unique_ptr<sys::state> state = std::make_unique<sys::state>();
+	state->current_scene.game_in_progress = true;
+	state->defines.infamy_demand_state = 10.0f;
+	state->world.nation_resize_demographics(demographics::size(*state));
+	state->world.state_instance_resize_demographics(demographics::size(*state));
+
+	auto player = state->world.create_nation();
+	state->world.nation_set_is_player_controlled(player, true);
+	state->world.nation_set_is_civilized(player, true);
+
+	auto ai_actor = state->world.create_nation();
+	state->world.nation_set_is_player_controlled(ai_actor, false);
+	state->world.nation_set_is_civilized(ai_actor, true);
+
+	auto target_1s = state->world.create_nation();
+	state->world.nation_set_is_civilized(target_1s, true);
+	state->world.nation_set_owned_province_count(target_1s, uint16_t(1));
+	state->world.nation_set_demographics(target_1s, demographics::total, 100000.0f);
+
+	auto prov_a = state->world.create_province();
+	state->world.force_create_province_ownership(prov_a, target_1s);
+	state->world.force_create_province_control(prov_a, target_1s);
+	REQUIRE(!military::is_nation_fully_occupied(*state, target_1s));
+
+	state->world.province_set_nation_from_province_control(prov_a, player);
+	REQUIRE(military::is_nation_fully_occupied(*state, target_1s));
+
+	// Create 1 state on target_1s and 3 states on target_3s with same total pop
+	auto si_1 = state->world.create_state_instance();
+	state->world.force_create_state_ownership(si_1, target_1s);
+	state->world.state_instance_set_demographics(si_1, demographics::total, 100000.0f);
+
+	auto target_3s = state->world.create_nation();
+	state->world.nation_set_is_civilized(target_3s, true);
+	state->world.nation_set_owned_province_count(target_3s, uint16_t(3));
+	state->world.nation_set_demographics(target_3s, demographics::total, 100000.0f);
+	for(int i = 0; i < 3; ++i) {
+		auto si = state->world.create_state_instance();
+		state->world.force_create_state_ownership(si, target_3s);
+		state->world.state_instance_set_demographics(si, demographics::total, 100000.0f / 3.0f);
+	}
+
+	auto conquest_cb = state->world.create_cb_type();
+	state->world.cb_type_set_type_bits(conquest_cb, military::cb_flag::po_annex);
+	state->world.cb_type_set_badboy_factor(conquest_cb, 2.2f);
+
+	REQUIRE(military::is_conquest_annex_cb(*state, conquest_cb));
+	REQUIRE(military::cb_conditions_satisfied(*state, player, target_3s, conquest_cb));
+	REQUIRE(military::cb_instance_conditions_satisfied<false>(*state, player, target_3s, conquest_cb, dcon::state_definition_id{}, dcon::national_identity_id{}, dcon::nation_id{}));
+
+	float infamy_1s = military::cb_infamy(*state, conquest_cb, target_1s);
+	float infamy_3s = military::cb_infamy(*state, conquest_cb, target_3s);
+	REQUIRE(infamy_3s > infamy_1s * 1.5f);
 }

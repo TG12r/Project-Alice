@@ -362,7 +362,7 @@ dcon::province_id supply_route_get_destination(const sys::state& state, dcon::na
 }
 dcon::province_id supply_route_get_destination(const sys::state& state, dcon::land_construction_supply_route_id route) {
 	dcon::province_land_construction_id construction = state.world.land_construction_supply_route_get_construction(route);
-	return state.world.pop_get_province_from_pop_location(state.world.province_land_construction_get_pop(construction));
+	return economy::construction_get_location(state, construction);
 }
 dcon::province_id supply_route_get_destination(const sys::state& state, dcon::naval_construction_supply_route_id route) {
 	dcon::province_naval_construction_id construction = state.world.naval_construction_supply_route_get_construction(route);
@@ -507,7 +507,7 @@ bool supply_route_path_is_active(const sys::state& state, dcon::supply_route_pat
 	return state.world.supply_route_path_get_is_active(path);
 }
 
-static bool adj_province_pair_valid(const sys::state& state, dcon::province_adjacency_id prov_adj, dcon::province_id prov_1, dcon::province_id prov_2) {
+[[maybe_unused]] static bool adj_province_pair_valid(const sys::state& state, dcon::province_adjacency_id prov_adj, dcon::province_id prov_1, dcon::province_id prov_2) {
 	dcon::province_id adj_prov_1 = state.world.province_adjacency_get_connected_provinces(prov_adj, 0);
 	dcon::province_id adj_prov_2 = state.world.province_adjacency_get_connected_provinces(prov_adj, 1);
 	return (prov_1 != prov_2) && (adj_prov_1 == prov_1 || adj_prov_1 == prov_2) && (adj_prov_2 == prov_1 || adj_prov_2 == prov_2);

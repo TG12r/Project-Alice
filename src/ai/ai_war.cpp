@@ -1484,6 +1484,16 @@ void sort_possible_justification_cbs(std::vector<possible_cb>& result, sys::stat
 			continue;
 		}
 
+		if(military::is_conquest_annex_cb(state, cb) && state.world.nation_get_is_civilized(target)) {
+			int32_t state_count = 0;
+			for(auto s : state.world.nation_get_state_ownership(target)) {
+				(void)s;
+				++state_count;
+			}
+			if(state_count > 2)
+				continue;
+		}
+
 		if(!military::cb_conditions_satisfied(state, n, target, cb))
 			continue;
 
@@ -1773,6 +1783,15 @@ dcon::cb_type_id pick_wargoal_extra_cb_type(sys::state& state, dcon::nation_id f
 			continue;
 		if(military::cb_infamy(state, c, target) * multiplier > free_infamy)
 			continue;
+		if(military::is_conquest_annex_cb(state, c) && state.world.nation_get_is_civilized(target)) {
+			int32_t state_count = 0;
+			for(auto s : state.world.nation_get_state_ownership(target)) {
+				(void)s;
+				++state_count;
+			}
+			if(state_count > 2)
+				continue;
+		}
 		if(!military::cb_conditions_satisfied(state, from, target, c))
 			continue;
 		possibilities.push_back(c);

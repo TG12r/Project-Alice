@@ -395,7 +395,7 @@ if(WIN32)
 	else()
 		set_target_properties(AliceCommon PROPERTIES RUNTIME_OUTPUT_DIRECTORY_DEBUG ${CMAKE_CURRENT_BINARY_DIR})
 		# common MSVC flags for all builds
-		set(CommonMSVCFlags /bigobj /wd4100 /wd4189 /wd4065 /wd4201 /wd4324 /GR- /W4 /permissive- /Zc:preprocessor /GF /w34388 /w34389 /WX)
+		set(CommonMSVCFlags /MP /bigobj /wd4100 /wd4189 /wd4065 /wd4201 /wd4324 /GR- /W4 /permissive- /Zc:preprocessor /GF /w34388 /w34389 /WX)
 		# /arch:AVX512
 		# /d2archSSE42
 		if(OPTIMIZE_MODE STREQUAL "On")
@@ -414,10 +414,12 @@ if(WIN32)
 				  ${CommonMSVCFlags} /Z7
 				  $<$<CONFIG:Debug>: /EHsc /MTd /RTC1 /Od>
 # for faster debug builds, replace /RTC1 /Od with /O1 -- should be able to use /Ox, but for some reason that crashes ZSTD
-				  $<$<NOT:$<CONFIG:Debug>>: 	/DNDEBUG /wd4530 /MT /O2 /Oi /GL /sdl- /GS- /Gy /Gw /Zc:inline>)
+				  $<$<CONFIG:RelWithDebInfo>: /DNDEBUG /wd4530 /MT /O2 /Oi /sdl- /GS- /Gy /Gw /Zc:inline>
+				  $<$<OR:$<CONFIG:Release>,$<CONFIG:MinSizeRel>>: /DNDEBUG /wd4530 /MT /O2 /Oi /GL /sdl- /GS- /Gy /Gw /Zc:inline>)
 			target_link_options(AliceCommon INTERFACE
 				$<$<CONFIG:Debug>: 			/DEBUG:FULL >
-				$<$<NOT:$<CONFIG:Debug>>: 	/DEBUG:FULL /OPT:REF /OPT:ICF /LTCG>)
+				$<$<CONFIG:RelWithDebInfo>: /DEBUG:FULL /INCREMENTAL>
+				$<$<OR:$<CONFIG:Release>,$<CONFIG:MinSizeRel>>: 	/DEBUG:FULL /OPT:REF /OPT:ICF /LTCG>)
 		endif()
 
 		if(VECTOR_MODE STREQUAL "AVX512")

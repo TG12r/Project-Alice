@@ -302,6 +302,24 @@ void update_recruitable_regiments(sys::state& state, dcon::nation_id n);
 void update_all_recruitable_regiments(sys::state& state);
 void regenerate_total_regiment_counts(sys::state& state);
 
+float regiment_manpower_cost(sys::state const& state);
+float unit_base_manpower_cost(sys::state const& state, dcon::unit_type_id type);
+float unit_tech_cost_multiplier(sys::state const& state, dcon::nation_id n, dcon::unit_type_id type);
+float army_overextension_cash_multiplier(sys::state const& state, dcon::nation_id n);
+float army_overextension_manpower_multiplier(sys::state const& state, dcon::nation_id n);
+float nation_force_limit_ratio(sys::state const& state, dcon::nation_id n);
+float army_over_force_limit_upkeep_multiplier(sys::state const& state, dcon::nation_id n);
+float army_over_force_limit_reinforce_multiplier(sys::state const& state, dcon::nation_id n);
+float army_over_force_limit_desertion_rate(sys::state const& state, dcon::nation_id n);
+float war_exhaustion_manpower_multiplier(sys::state const& state, dcon::nation_id n);
+void apply_manpower_demographic_drain(sys::state& state, dcon::nation_id n, float manpower_spent);
+float land_unit_manpower_cost(sys::state const& state, dcon::nation_id n, dcon::unit_type_id type);
+float land_unit_cash_cost(sys::state const& state, dcon::nation_id n, dcon::province_id location, dcon::unit_type_id type);
+float province_manpower_contribution(sys::state const& state, dcon::province_id p);
+void update_nation_manpower(sys::state& state, dcon::nation_id n);
+void update_all_manpower(sys::state& state);
+void apply_daily_manpower_growth(sys::state& state);
+
 void regenerate_land_unit_average(sys::state& state);
 void regenerate_ship_scores(sys::state& state);
 
@@ -323,6 +341,8 @@ float calculate_monthly_leadership_points(sys::state& state, dcon::nation_id nat
 void monthly_leaders_update(sys::state& state);
 void daily_leaders_update(sys::state& state);
 
+bool is_conquest_annex_cb(sys::state const& state, dcon::cb_type_id cb);
+bool is_nation_fully_occupied(sys::state const& state, dcon::nation_id target);
 bool cb_conditions_satisfied(sys::state& state, dcon::nation_id actor, dcon::nation_id target, dcon::cb_type_id cb);
 template<bool VALIDATE>
 bool cb_instance_conditions_satisfied(sys::state& state, dcon::nation_id actor, dcon::nation_id target, dcon::cb_type_id cb, dcon::state_definition_id st, dcon::national_identity_id tag, dcon::nation_id secondary);

@@ -4669,6 +4669,21 @@ object {
 		type{ uint16_t }
 	}
 	property {
+		name{ manpower }
+		type{ float }
+		tag{ save }
+	}
+	property {
+		name{ max_manpower }
+		type{ float }
+		tag{ save }
+	}
+	property {
+		name{ monthly_manpower_gain }
+		type{ float }
+		tag{ save }
+	}
+	property {
 		name{ averge_land_unit_score }
 		type{ float }
 	}
@@ -5768,6 +5783,11 @@ relationship{
 		tag{ save }
 	}
 	property{
+		name{ target_province }
+		type{ province_id }
+		tag{ save }
+	}
+	property{
 		name{ start_date }
 		type{ sys::date }
 		tag{ save }
@@ -5839,6 +5859,11 @@ relationship{
 	}
 	property{
 		name{ template_province }
+		type{ province_id }
+		tag{ save }
+	}
+	property{
+		name{ target_province }
 		type{ province_id }
 		tag{ save }
 	}

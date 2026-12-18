@@ -2180,7 +2180,8 @@ void update_land_constructions(sys::state& state) {
 
 		state.world.nation_for_each_province_land_construction(n, [&](dcon::province_land_construction_id plcid) {
 			auto fat_plc = dcon::fatten(state.world, plcid);
-			auto prov = fat_plc.get_pop().get_province_from_pop_location();
+			auto tp = fat_plc.get_target_province();
+			auto prov = tp ? tp : fat_plc.get_pop().get_province_from_pop_location();
 			if(prov.get_nation_from_province_control() != n) {
 				hopeless_construction.push_back(plcid);
 				return;
@@ -2198,6 +2199,10 @@ void update_land_constructions(sys::state& state) {
 		});
 
 		for(auto item : hopeless_construction) {
+			float max_mp = state.world.nation_get_max_manpower(n);
+			float cur_mp = state.world.nation_get_manpower(n);
+			auto utype = state.world.province_land_construction_get_type(item);
+			state.world.nation_set_manpower(n, std::min(max_mp, cur_mp + military::unit_base_manpower_cost(state, utype)));
 			state.world.delete_province_land_construction(item);
 		}			
 
@@ -2312,76 +2317,19 @@ void update_land_constructions(sys::state& state) {
 		};
 
 		auto num_to_build_nation = calculate_desired_army_size(state, n) - num_frontline - num_support;
+		auto prim_culture = state.world.nation_get_primary_culture(n);
 
 		for(auto p : state.world.nation_get_province_ownership(n)) {
-			if(p.get_province().get_nation_from_province_control() != n)
+			if(num_to_build_nation <= 0)
+				break;
+			auto prov = p.get_province();
+			if(prov.get_nation_from_province_control() != n)
 				continue;
 
-			if(p.get_province().get_is_colonial()) {
-				float divisor = state.defines.pop_size_per_regiment * state.defines.pop_min_size_for_regiment_colony_multiplier;
-				float minimum = state.defines.pop_min_size_for_regiment;
-
-				for(auto pop : p.get_province().get_pop_location()) {
-					if(pop.get_pop().get_poptype() == state.culture_definitions.soldiers) {
-						if(pop.get_pop().get_size() >= minimum) {
-							auto amount = int32_t((pop.get_pop().get_size() / divisor) + 1);
-							auto regs = pop.get_pop().get_regiment_source();
-							auto building = pop.get_pop().get_province_land_construction();
-							auto num_to_make_local = amount - ((regs.end() - regs.begin()) + (building.end() - building.begin()));
-							while(num_to_make_local > 0 && num_to_build_nation > 0) {
-								auto t = decide_type(pop.get_pop().get_is_primary_or_accepted_culture());
-								assert(command::can_start_land_unit_construction<true>(state, n, pop.get_province(), pop.get_pop().get_culture(), t));
-								command::execute_start_land_unit_construction(state, n, pop.get_province(), pop.get_pop().get_culture(), t);
-								--num_to_make_local;
-								--num_to_build_nation;
-							}
-						}
-					}
-				}
-			} else if(!p.get_province().get_is_owner_core()) {
-				float divisor = state.defines.pop_size_per_regiment * state.defines.pop_min_size_for_regiment_noncore_multiplier;
-				float minimum = state.defines.pop_min_size_for_regiment;
-
-				dcon::pop_id non_preferred;
-				for(auto pop : p.get_province().get_pop_location()) {
-					if(pop.get_pop().get_poptype() == state.culture_definitions.soldiers) {
-						if(pop.get_pop().get_size() >= minimum) {
-							auto amount = int32_t((pop.get_pop().get_size() / divisor) + 1);
-							auto regs = pop.get_pop().get_regiment_source();
-							auto building = pop.get_pop().get_province_land_construction();
-							auto num_to_make_local = amount - ((regs.end() - regs.begin()) + (building.end() - building.begin()));
-							while(num_to_make_local > 0 && num_to_build_nation > 0) {
-								auto t = decide_type(pop.get_pop().get_is_primary_or_accepted_culture());
-								assert(command::can_start_land_unit_construction<true>(state, n, pop.get_province(), pop.get_pop().get_culture(), t));
-								command::execute_start_land_unit_construction(state, n, pop.get_province(), pop.get_pop().get_culture(), t);
-								--num_to_make_local;
-								--num_to_build_nation;
-							}
-						}
-					}
-				}
-			} else {
-				float divisor = state.defines.pop_size_per_regiment;
-				float minimum = state.defines.pop_min_size_for_regiment;
-
-				dcon::pop_id non_preferred;
-				for(auto pop : p.get_province().get_pop_location()) {
-					if(pop.get_pop().get_poptype() == state.culture_definitions.soldiers) {
-						if(pop.get_pop().get_size() >= minimum) {
-							auto amount = int32_t((pop.get_pop().get_size() / divisor) + 1);
-							auto regs = pop.get_pop().get_regiment_source();
-							auto building = pop.get_pop().get_province_land_construction();
-							auto num_to_make_local = amount - ((regs.end() - regs.begin()) + (building.end() - building.begin()));
-							while(num_to_make_local > 0 && num_to_build_nation > 0) {
-								auto t = decide_type(pop.get_pop().get_is_primary_or_accepted_culture());
-								assert(command::can_start_land_unit_construction<true>(state, n, pop.get_province(), pop.get_pop().get_culture(), t));
-								command::execute_start_land_unit_construction(state, n, pop.get_province(), pop.get_pop().get_culture(), t);
-								--num_to_make_local;
-								--num_to_build_nation;
-							}
-						}
-					}
-				}
+			auto t = decide_type(!prov.get_is_colonial());
+			if(command::can_start_land_unit_construction<false>(state, n, prov.id, prim_culture, t)) {
+				command::execute_start_land_unit_construction(state, n, prov.id, prim_culture, t);
+				--num_to_build_nation;
 			}
 		}
 	}

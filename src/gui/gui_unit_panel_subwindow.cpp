@@ -157,7 +157,15 @@ public:
 		auto base_pop = state.world.regiment_get_pop_from_regiment_source(reg_id);
 		if(!base_pop) {
 			frame = state.world.pop_type_get_sprite(state.culture_definitions.soldiers) - 1;
-			color = sys::pack_color(255, 75, 75);
+			auto army = state.world.regiment_get_army_from_army_membership(reg_id);
+			auto owner = state.world.army_get_controller_from_army_control(army);
+			if(owner) {
+				color = state.world.nation_get_manpower(owner) >= military::regiment_manpower_cost(state)
+					? sys::pack_color(255, 255, 255)
+					: sys::pack_color(200, 200, 0);
+			} else {
+				color = sys::pack_color(255, 75, 75);
+			}
 		} else {
 			frame = state.world.pop_type_get_sprite(state.world.pop_get_poptype(base_pop)) - 1;
 			if(state.world.pop_get_size(base_pop) < state.defines.pop_min_size_for_regiment) {
@@ -179,7 +187,25 @@ public:
 		auto base_pop = state.world.regiment_get_pop_from_regiment_source(reg_id);
 
 		if(!base_pop) {
-			text::add_line(state, contents, "reinforce_rate_none");
+			auto army = state.world.regiment_get_army_from_army_membership(reg_id);
+			auto owner = state.world.army_get_controller_from_army_control(army);
+			if(owner) {
+				auto box = text::open_layout_box(contents, 0);
+				text::add_to_layout_box(state, contents, box, std::string_view("National Manpower Pool: "));
+				text::add_to_layout_box(state, contents, box, text::format_wholenum(int32_t(state.world.nation_get_manpower(owner))));
+				text::add_to_layout_box(state, contents, box, std::string_view(" / "));
+				text::add_to_layout_box(state, contents, box, text::format_wholenum(int32_t(state.world.nation_get_max_manpower(owner))));
+				text::close_layout_box(contents, box);
+
+				auto reinf = state.defines.pop_size_per_regiment * military::estimate_reinforcement<military::interval_estimation::monthly, military::supply_estimation::based_on_satisfaction, military::reinforcement_cap::capped_at_max_strength>(state, reg_id);
+				if(reinf >= 2.0f) {
+					text::add_line(state, contents, "reinforce_rate", text::variable_type::x, int64_t(reinf));
+				} else {
+					text::add_line(state, contents, "reinforce_rate_none");
+				}
+			} else {
+				text::add_line(state, contents, "reinforce_rate_none");
+			}
 		} else {
 			// Added culture name to the tooltip
 			text::add_line(state, contents, "x_from_y", text::variable_type::x, state.world.pop_get_poptype(base_pop).get_name(), text::variable_type::y, state.world.pop_get_province_from_pop_location(base_pop), text::variable_type::culture, state.world.pop_get_culture(base_pop).get_name());

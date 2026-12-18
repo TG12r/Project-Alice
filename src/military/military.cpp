@@ -736,7 +736,43 @@ bool can_add_always_cb_to_war(sys::state& state, dcon::nation_id actor, dcon::na
 
 }
 
+bool is_conquest_annex_cb(sys::state const& state, dcon::cb_type_id cb) {
+	if(!cb)
+		return false;
+	auto bits = state.world.cb_type_get_type_bits(cb);
+	return (bits & cb_flag::po_annex) != 0
+		&& (bits & cb_flag::is_not_constructing_cb) == 0
+		&& (bits & cb_flag::always) == 0
+		&& state.world.cb_type_get_badboy_factor(cb) >= 2.0f
+		&& !state.world.cb_type_get_allowed_countries(cb)
+		&& !state.world.cb_type_get_allowed_states(cb);
+}
+
+bool is_nation_fully_occupied(sys::state const& state, dcon::nation_id target) {
+	if(!target)
+		return false;
+	int32_t owned = 0;
+	for(auto po : state.world.nation_get_province_ownership(target)) {
+		++owned;
+		if(po.get_province().get_nation_from_province_control() == target) {
+			return false;
+		}
+	}
+	return owned > 0;
+}
+
 bool cb_conditions_satisfied(sys::state& state, dcon::nation_id actor, dcon::nation_id target, dcon::cb_type_id cb) {
+	if(is_conquest_annex_cb(state, cb) && state.world.nation_get_is_player_controlled(actor)) {
+		if(actor == target || state.world.nation_get_owned_province_count(target) == 0) {
+			return false;
+		}
+		auto ol = state.world.nation_get_overlord_as_subject(target);
+		if(ol && state.world.overlord_get_ruler(ol)) {
+			return false;
+		}
+		return true;
+	}
+
 	auto can_use = state.world.cb_type_get_can_use(cb);
 	if(can_use && !trigger::evaluate(state, can_use, trigger::to_generic(target), trigger::to_generic(actor), trigger::to_generic(target))) {
 		return false;
@@ -806,6 +842,17 @@ bool cb_conditions_satisfied(sys::state& state, dcon::nation_id actor, dcon::nat
 template<bool VALIDATE>
 bool cb_instance_conditions_satisfied(sys::state& state, dcon::nation_id actor, dcon::nation_id target, dcon::cb_type_id cb,
 		dcon::state_definition_id st, dcon::national_identity_id tag, dcon::nation_id secondary) {
+
+	if(is_conquest_annex_cb(state, cb) && state.world.nation_get_is_player_controlled(actor)) {
+		if(actor == target || state.world.nation_get_owned_province_count(target) == 0) {
+			return assertive_identity<VALIDATE>(false);
+		}
+		auto ol = state.world.nation_get_overlord_as_subject(target);
+		if(ol && state.world.overlord_get_ruler(ol)) {
+			return assertive_identity<VALIDATE>(false);
+		}
+		return assertive_identity<VALIDATE>(true);
+	}
 
 	auto can_use = state.world.cb_type_get_can_use(cb);
 	if(can_use && !trigger::evaluate(state, can_use, trigger::to_generic(target), trigger::to_generic(actor), trigger::to_generic(target))) {
@@ -1450,22 +1497,288 @@ int32_t mobilized_regiments_pop_limit(sys::state& state, dcon::nation_id n) {
 	return total;
 }
 
-void update_recruitable_regiments(sys::state& state, dcon::nation_id n) {
-	state.world.nation_set_recruitable_regiments(n, uint16_t(0));
-	auto& cur_regiments = state.world.nation_get_recruitable_regiments(n);
-	for(auto p : state.world.nation_get_province_ownership(n)) {
-		state.world.nation_set_recruitable_regiments(n, uint16_t(cur_regiments + uint16_t(regiments_max_possible_from_province(state, p.get_province()))));
+float regiment_manpower_cost(sys::state const& state) {
+	return std::max(100.0f, float(state.defines.pop_min_size_for_regiment));
+}
+
+float unit_base_manpower_cost(sys::state const& state, dcon::unit_type_id type) {
+	float base = regiment_manpower_cost(state);
+	if(!type || uint32_t(type.index()) >= state.military_definitions.unit_base_definitions.size()) {
+		return base;
+	}
+	float role_mult = 1.0f;
+	if(type == state.military_definitions.irregular) {
+		role_mult = 0.80f;
+	} else {
+		auto const& def = state.military_definitions.unit_base_definitions[type];
+		switch(def.type) {
+		case unit_type::infantry:
+			role_mult = def.primary_culture ? 1.20f : 1.00f;
+			break;
+		case unit_type::cavalry:
+			role_mult = 0.90f;
+			break;
+		case unit_type::support:
+			role_mult = (type == state.military_definitions.artillery) ? 0.75f : 0.65f;
+			break;
+		case unit_type::special:
+			role_mult = 0.60f;
+			break;
+		default:
+			role_mult = 1.00f;
+			break;
+		}
+	}
+	return base * role_mult;
+}
+
+float unit_tech_cost_multiplier(sys::state const& state, dcon::nation_id n, dcon::unit_type_id type) {
+	if(!n || !type || uint32_t(type.index()) >= state.military_definitions.unit_base_definitions.size() || uint32_t(type.index()) >= state.world.nation_get_unit_stats_size()) {
+		return 1.0f;
+	}
+	auto const& base = state.military_definitions.unit_base_definitions[type];
+	auto const& cur = state.world.nation_get_unit_stats(n, type);
+	float base_power = std::max(1.0f, base.attack_or_gun_power + base.defence_or_hull + float(base.default_organisation) * 0.25f);
+	float cur_power = std::max(base_power, cur.attack_or_gun_power + cur.defence_or_hull + float(cur.default_organisation) * 0.25f);
+	float tech_gain = std::max(0.0f, (cur_power - base_power) / base_power);
+	return std::clamp(1.0f + tech_gain * 0.45f, 1.0f, 2.25f);
+}
+
+static float nation_army_capacity_ratio(sys::state const& state, dcon::nation_id n) {
+	if(!n) {
+		return 0.0f;
+	}
+	int32_t active = int32_t(state.world.nation_get_active_regiments(n));
+	auto lc_range = state.world.nation_get_province_land_construction(n);
+	int32_t building = int32_t(lc_range.end() - lc_range.begin());
+	float cap = std::max(4.0f, float(state.world.nation_get_recruitable_regiments(n)));
+	return float(active + building) / cap;
+}
+
+float army_overextension_cash_multiplier(sys::state const& state, dcon::nation_id n) {
+	float ratio = nation_army_capacity_ratio(state, n);
+	if(ratio <= 0.50f) {
+		return 1.0f;
+	}
+	if(ratio <= 0.85f) {
+		return 1.0f + ((ratio - 0.50f) / 0.35f) * 0.50f;
+	}
+	return std::clamp(1.50f + (ratio - 0.85f) * 2.0f, 1.50f, 2.50f);
+}
+
+float army_overextension_manpower_multiplier(sys::state const& state, dcon::nation_id n) {
+	float ratio = nation_army_capacity_ratio(state, n);
+	if(ratio <= 0.85f) {
+		return 1.0f;
+	}
+	return std::clamp(1.0f + (ratio - 0.85f) * 1.0f, 1.0f, 1.35f);
+}
+
+float nation_force_limit_ratio(sys::state const& state, dcon::nation_id n) {
+	if(!n) {
+		return 0.0f;
+	}
+	float cap = std::max(4.0f, float(state.world.nation_get_recruitable_regiments(n)));
+	return float(state.world.nation_get_active_regiments(n)) / cap;
+}
+
+float army_over_force_limit_upkeep_multiplier(sys::state const& state, dcon::nation_id n) {
+	float r = nation_force_limit_ratio(state, n);
+	if(r <= 1.0f) {
+		return 1.0f;
+	}
+	return std::clamp(1.0f + (r - 1.0f) * 2.0f, 1.0f, 3.0f);
+}
+
+float army_over_force_limit_reinforce_multiplier(sys::state const& state, dcon::nation_id n) {
+	float r = nation_force_limit_ratio(state, n);
+	if(r <= 1.10f) {
+		return 1.0f;
+	}
+	return std::clamp(1.0f - (r - 1.10f) * 0.55f, 0.50f, 1.0f);
+}
+
+float army_over_force_limit_desertion_rate(sys::state const& state, dcon::nation_id n) {
+	float r = nation_force_limit_ratio(state, n);
+	if(r <= 1.10f) {
+		return 0.0f;
+	}
+	return std::clamp((r - 1.10f) * 0.04f, 0.0f, 0.05f);
+}
+
+float war_exhaustion_manpower_multiplier(sys::state const& state, dcon::nation_id n) {
+	if(!n) {
+		return 1.0f;
+	}
+	float we = std::clamp(state.world.nation_get_war_exhaustion(n), 0.0f, 100.0f);
+	return std::clamp(1.0f - (we / 100.0f) * 0.85f, 0.15f, 1.0f);
+}
+
+void apply_manpower_demographic_drain(sys::state& state, dcon::nation_id n, float manpower_spent) {
+	float pop_loss = manpower_spent * 0.40f;
+	if(!n || pop_loss < 1.0f) {
+		return;
+	}
+	auto is_eligible = [&](dcon::pop_fat_id pop) {
+		auto pt = pop.get_poptype();
+		return pt == state.culture_definitions.soldiers
+			|| (pt != state.culture_definitions.slaves && pt.get_strata() == uint8_t(culture::pop_strata::poor));
+	};
+
+	auto sum_available = [&](bool core_only) {
+		float total = 0.0f;
+		for(auto po : state.world.nation_get_province_ownership(n)) {
+			auto prov = po.get_province();
+			if(core_only && !prov.get_is_owner_core()) {
+				continue;
+			}
+			for(auto pl : prov.get_pop_location()) {
+				auto pop = pl.get_pop();
+				if(is_eligible(pop)) {
+					total += std::max(0.0f, pop.get_size() - 100.0f);
+				}
+			}
+		}
+		return total;
+	};
+
+	bool core_only = true;
+	float total_avail = sum_available(true);
+	if(total_avail <= 0.0f) {
+		core_only = false;
+		total_avail = sum_available(false);
+	}
+	if(total_avail <= 0.0f) {
+		return;
+	}
+
+	float frac = std::min(1.0f, pop_loss / total_avail);
+	for(auto po : state.world.nation_get_province_ownership(n)) {
+		auto prov = po.get_province();
+		if(core_only && !prov.get_is_owner_core()) {
+			continue;
+		}
+		for(auto pl : prov.get_pop_location()) {
+			auto pop = pl.get_pop();
+			if(is_eligible(pop)) {
+				float sz = pop.get_size();
+				if(sz > 100.0f) {
+					float new_sz = std::max(100.0f, sz - (sz - 100.0f) * frac);
+					pop.set_size(new_sz);
+				}
+			}
+		}
 	}
 }
-void update_all_recruitable_regiments(sys::state& state) {
-	state.world.execute_serial_over_nation([&](auto ids) { state.world.nation_set_recruitable_regiments(ids, ve::int_vector(0)); });
-	state.world.for_each_province([&](dcon::province_id p) {
-		auto owner = state.world.province_get_nation_from_province_ownership(p);
-		if(owner) {
-			auto& cur_regiments = state.world.nation_get_recruitable_regiments(owner);
-			state.world.nation_set_recruitable_regiments(owner, uint16_t(cur_regiments + uint16_t(regiments_max_possible_from_province(state, p))));
+
+float land_unit_manpower_cost(sys::state const& state, dcon::nation_id n, dcon::unit_type_id type) {
+	return unit_base_manpower_cost(state, type) * army_overextension_manpower_multiplier(state, n);
+}
+
+float land_unit_cash_cost(sys::state const& state, dcon::nation_id n, dcon::province_id location, dcon::unit_type_id type) {
+	auto const& def = state.military_definitions.unit_base_definitions[type];
+	auto const& build_cost = def.build_cost;
+	auto state_inst = state.world.province_get_state_membership(location);
+	auto market = state.world.state_instance_get_market_from_local_market(state_inst);
+	float goods_value = 0.0f;
+	for(uint32_t i = 0; i < economy::commodity_set::set_size; ++i) {
+		auto cid = build_cost.commodity_type[i];
+		if(!cid) break;
+		float price = market ? state.world.market_get_price(market, cid) : state.world.commodity_get_cost(cid);
+		if(price <= 0.0f) {
+			price = state.world.commodity_get_cost(cid);
+		}
+		goods_value += build_cost.commodity_amounts[i] * price;
+	}
+	float base_cash = std::max(25.0f, goods_value * 0.5f);
+	float spec_mult = 1.0f;
+	if(type == state.military_definitions.irregular) {
+		spec_mult = 0.75f;
+	} else if(def.type == unit_type::special) {
+		spec_mult = 1.30f;
+	} else if(def.type == unit_type::infantry && def.primary_culture) {
+		spec_mult = 1.25f;
+	}
+	return std::max(20.0f, base_cash * spec_mult * unit_tech_cost_multiplier(state, n, type) * army_overextension_cash_multiplier(state, n));
+}
+
+float province_manpower_contribution(sys::state const& state, dcon::province_id p) {
+	float pop_factor = 0.0f;
+	if(state.world.province_get_is_colonial(p)) {
+		pop_factor = 0.003f;
+	} else if(!state.world.province_get_is_owner_core(p)) {
+		pop_factor = 0.010f;
+	} else {
+		pop_factor = 0.025f;
+	}
+	float total = 0.0f;
+	for(auto pl : state.world.province_get_pop_location(p)) {
+		auto pop = pl.get_pop();
+		float sz = pop.get_size();
+		total += sz * pop_factor;
+		if(pop.get_poptype() == state.culture_definitions.soldiers) {
+			float soldier_mult = state.world.province_get_is_colonial(p) ? 0.15f : (state.world.province_get_is_owner_core(p) ? 0.50f : 0.25f);
+			total += sz * soldier_mult;
+		}
+	}
+	return total;
+}
+
+static void finalize_nation_manpower(sys::state& state, dcon::nation_id n, float raw_max) {
+	bool had_prev = state.world.nation_get_max_manpower(n) > 0.0f;
+	float max_mp = std::max(2000.0f, raw_max);
+	state.world.nation_set_max_manpower(n, max_mp);
+	if(!had_prev) {
+		state.world.nation_set_manpower(n, max_mp * 0.50f);
+	} else if(state.world.nation_get_manpower(n) > max_mp) {
+		state.world.nation_set_manpower(n, max_mp);
+	}
+	uint16_t rec_regs = uint16_t(std::clamp(max_mp / regiment_manpower_cost(state), 1.0f, 65000.0f));
+	state.world.nation_set_recruitable_regiments(n, rec_regs);
+	float defense_spending = std::clamp(float(state.world.nation_get_military_spending(n)) / 100.0f, 0.0f, 1.0f);
+	float ratio = nation_army_capacity_ratio(state, n);
+	float army_drain_mult = (ratio <= 0.50f) ? 1.0f : std::clamp(1.0f - ((ratio - 0.50f) / 0.50f) * 0.40f, 0.60f, 1.0f);
+	float monthly_gain = (max_mp / 180.0f) * (0.4f + 1.1f * defense_spending) * army_drain_mult * war_exhaustion_manpower_multiplier(state, n);
+	state.world.nation_set_monthly_manpower_gain(n, monthly_gain);
+}
+
+void update_nation_manpower(sys::state& state, dcon::nation_id n) {
+	float raw_max = 0.0f;
+	for(auto p : state.world.nation_get_province_ownership(n)) {
+		raw_max += province_manpower_contribution(state, p.get_province());
+	}
+	finalize_nation_manpower(state, n, raw_max);
+}
+
+void update_all_manpower(sys::state& state) {
+	state.world.for_each_nation([&](dcon::nation_id n) {
+		if(state.world.nation_get_owned_province_count(n) > 0) {
+			update_nation_manpower(state, n);
+		} else {
+			state.world.nation_set_max_manpower(n, 0.0f);
+			state.world.nation_set_manpower(n, 0.0f);
+			state.world.nation_set_monthly_manpower_gain(n, 0.0f);
+			state.world.nation_set_recruitable_regiments(n, uint16_t(0));
 		}
 	});
+}
+
+void apply_daily_manpower_growth(sys::state& state) {
+	state.world.for_each_nation([&](dcon::nation_id n) {
+		float max_mp = state.world.nation_get_max_manpower(n);
+		if(max_mp > 0.0f) {
+			float cur_mp = state.world.nation_get_manpower(n);
+			float daily_gain = state.world.nation_get_monthly_manpower_gain(n) / 30.0f;
+			state.world.nation_set_manpower(n, std::min(max_mp, cur_mp + daily_gain));
+		}
+	});
+}
+
+void update_recruitable_regiments(sys::state& state, dcon::nation_id n) {
+	update_nation_manpower(state, n);
+}
+void update_all_recruitable_regiments(sys::state& state) {
+	update_all_manpower(state);
 }
 void regenerate_total_regiment_counts(sys::state& state) {
 	state.world.execute_serial_over_nation([&](auto ids) { state.world.nation_set_active_regiments(ids, ve::int_vector(0)); });
@@ -1871,7 +2184,15 @@ float cb_infamy(sys::state& state, dcon::cb_type_id t, dcon::nation_id target, d
 		total += state.defines.infamy_gunboat * cb_infamy_country_modifier(state, target);
 	}
 	if((bits & cb_flag::po_annex) != 0) {
-		total += state.defines.infamy_demand_state * cb_infamy_conquest_modifier(state, target);
+		int32_t state_count = 0;
+		for(auto s : state.world.nation_get_state_ownership(target)) {
+			(void)s;
+			++state_count;
+		}
+		float state_mult = (state_count > 1 && state.world.nation_get_is_civilized(target))
+			? std::clamp(1.0f + float(state_count - 1) * 0.35f, 1.0f, 4.5f)
+			: 1.0f;
+		total += state.defines.infamy_demand_state * cb_infamy_conquest_modifier(state, target) * state_mult;
 	}
 	if((bits & cb_flag::po_make_puppet) != 0) {
 		total += state.defines.infamy_make_puppet * cb_infamy_country_modifier(state, target);
@@ -6940,6 +7261,10 @@ float attrition_amount(sys::state& state, dcon::army_id a) {
 void apply_monthly_attrition_to_army(sys::state& state, dcon::army_id army) {
 	auto prov = state.world.army_get_location_from_army_location(army);
 	float attrition_value = relative_monthly_attrition_amount(state, army, prov);
+	auto owner = state.world.army_get_controller_from_army_control(army);
+	if(owner) {
+		attrition_value += army_over_force_limit_desertion_rate(state, owner);
+	}
 	if(attrition_value == 0.0f) {
 		return;
 	}
@@ -7019,29 +7344,25 @@ void apply_regiment_damage(sys::state& state) {
 				state.world.regiment_set_pending_attrition_damage(s, 0.0f);
 			}
 			
-			auto psize = state.world.pop_get_size(backing_pop);
-			// Check if the regiment has no attached pop without having been deleted (from demotion, migration etc).
-			// The find soldier function cannot find a pop for an invalid nation id (rebel armies) so it will take care of that
 			if(!bool(backing_pop)) {
-				// try to find a new pop to replace the old. if not possible, then delete the regiment
-				auto new_pop = find_available_soldier_anywhere(state, in_nation, state.world.regiment_get_type(s));
-				if(bool(new_pop)) {
-					state.world.try_create_regiment_source(s, new_pop);
-				}
-				else {
+				// Only rebel armies (!in_nation) require a backing pop to survive;
+				// nation-owned regiments are backed by the national manpower pool.
+				if(!bool(in_nation)) {
 					military::delete_regiment_safe_wrapper(state, s);
 				}
-			}
-			else if(psize <= 1.0f) {
-				// try to find a new pop
-				auto new_pop = find_available_soldier_anywhere(state, in_nation, state.world.regiment_get_type(s));
-				if(bool(new_pop)) {
-					state.world.try_create_regiment_source(s, new_pop);
+			} else {
+				auto psize = state.world.pop_get_size(backing_pop);
+				if(psize <= 1.0f) {
+					if(!bool(in_nation)) {
+						military::delete_regiment_safe_wrapper(state, s);
+					} else {
+						auto new_pop = find_available_soldier_anywhere(state, in_nation, state.world.regiment_get_type(s));
+						if(bool(new_pop)) {
+							state.world.try_create_regiment_source(s, new_pop);
+						}
+					}
+					state.world.delete_pop(backing_pop);
 				}
-				else {
-					military::delete_regiment_safe_wrapper(state, s);
-				}
-				state.world.delete_pop(backing_pop);
 			}
 		}
 	}
@@ -10178,30 +10499,37 @@ float calculate_battle_reinforcement(sys::state& state, dcon::land_battle_id b, 
 }
 
 void reinforce_regiments(sys::state& state) {
-	/*
-	A unit that is not retreating, not embarked, not in combat is reinforced (has its strength increased) by:
-define:REINFORCE_SPEED x (technology-reinforcement-modifier + 1.0) x (2 if in owned province, 0.1 in an unowned port province, 1
-in a controlled province, 0.5 if in a province adjacent to a province with a war ally, 0.25 in a hostile, unblockaded port,
-and 0.1 in any other hostile province) x (national-reinforce-speed-modifier + 1) x army-supplies x (number of actual regiments /
-max possible regiments (feels like a bug to me) or 0.5 if mobilized)
-	*/
-
 	for(auto regiment : state.world.in_regiment) {
 		auto army = regiment.get_army_from_army_membership();
 		auto in_nation = army.get_controller_from_army_control();
-		//auto reinforcement = calculate_regiment_reinforcement<interval_estimation::monthly, supply_estimation::based_on_satisfaction, false>(state, regiment);
-		auto reinforcement = std::min(regiment.get_total_pending_reinforcement(), 1.0f - regiment.get_strength()); // Clamp reinforcement to missing str
+		auto reinforcement = std::min(regiment.get_total_pending_reinforcement(), 1.0f - regiment.get_strength());
 		assert(std::isfinite(reinforcement));
 		assert(std::isfinite(regiment.get_strength()));
-		regiment.set_strength(regiment.get_strength() + reinforcement);
-		assert(regiment.get_strength() <= 1.0f);
-		auto old_experience = regiment.get_experience();
-		auto lost_xp = old_experience - (old_experience / (reinforcement / 3 + 1));
-		adjust_regiment_experience(state, in_nation, regiment, -lost_xp);
-		// Reset reinforcement buffer
-		regiment.set_total_pending_reinforcement(regiment.get_total_pending_reinforcement() - reinforcement);
-		assert(regiment.get_total_pending_reinforcement() >= 0.0f);
-		
+
+		if(in_nation && reinforcement > 0.0f) {
+			float mp_per_str = unit_base_manpower_cost(state, regiment.get_type());
+			float avail_mp = state.world.nation_get_manpower(in_nation);
+			float max_from_mp = avail_mp / mp_per_str;
+			float actual_reinf = std::min(reinforcement, max_from_mp);
+			if(actual_reinf > 0.0f) {
+				state.world.nation_set_manpower(in_nation, std::max(0.0f, avail_mp - actual_reinf * mp_per_str));
+				apply_manpower_demographic_drain(state, in_nation, actual_reinf * mp_per_str);
+				regiment.set_strength(regiment.get_strength() + actual_reinf);
+				assert(regiment.get_strength() <= 1.0f);
+				auto old_experience = regiment.get_experience();
+				auto lost_xp = old_experience - (old_experience / (actual_reinf / 3 + 1));
+				adjust_regiment_experience(state, in_nation, regiment, -lost_xp);
+			}
+			regiment.set_total_pending_reinforcement(std::max(0.0f, regiment.get_total_pending_reinforcement() - actual_reinf));
+		} else {
+			regiment.set_strength(regiment.get_strength() + reinforcement);
+			assert(regiment.get_strength() <= 1.0f);
+			auto old_experience = regiment.get_experience();
+			auto lost_xp = old_experience - (old_experience / (reinforcement / 3 + 1));
+			adjust_regiment_experience(state, in_nation, regiment, -lost_xp);
+			regiment.set_total_pending_reinforcement(regiment.get_total_pending_reinforcement() - reinforcement);
+			assert(regiment.get_total_pending_reinforcement() >= 0.0f);
+		}
 	}
 
 }
@@ -10263,13 +10591,13 @@ float get_supply_cost_modifiers(const sys::state& state, dcon::regiment_id regim
 	float national_mod = get_national_supply_cost_modifiers(state, nation);
 	float str_mod = get_strength_supply_cost_modifier(state, nation, regiment);
 	float unit_tech_mod = get_unit_tech_supply_cost_modifiers(state, nation, type);
-	return std::max(national_mod + unit_tech_mod, 0.01f) * str_mod * !black_flag; // blackflagged units can not receive supply
+	return std::max(national_mod + unit_tech_mod, 0.01f) * str_mod * !black_flag * army_over_force_limit_upkeep_multiplier(state, nation); // blackflagged units can not receive supply
 }
 
 
 float get_national_reinforcement_modifiers(const sys::state& state, dcon::nation_id nation) {
 	auto combined = state.defines.reinforce_speed * (1.0f + state.world.nation_get_modifier_values(nation, sys::national_mod_offsets::reinforce_speed)) * (1.0f + state.world.nation_get_modifier_values(nation, sys::national_mod_offsets::reinforce_rate));
-	return combined;
+	return combined * army_over_force_limit_reinforce_multiplier(state, nation);
 }
 
 
@@ -10388,7 +10716,7 @@ void end_mobilization(sys::state& state, dcon::nation_id n) {
 	for(auto ar : state.world.nation_get_army_control(n)) {
 		for(auto rg : ar.get_army().get_army_membership()) {
 			auto pop = rg.get_regiment().get_pop_from_regiment_source();
-			if(!pop || pop.get_poptype() != state.culture_definitions.soldiers) {
+			if(pop && pop.get_poptype() != state.culture_definitions.soldiers) {
 				mobs_to_be_deleted.push_back(rg.get_regiment().id);
 			}
 		}

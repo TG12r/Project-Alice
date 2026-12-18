@@ -879,6 +879,40 @@ public:
 		text::add_to_substitution_map(sub, text::variable_type::curr, state.world.nation_get_active_regiments(nation_id));
 		text::add_to_substitution_map(sub, text::variable_type::max, state.world.nation_get_recruitable_regiments(nation_id));
 		text::localised_format_box(state, contents, box, std::string_view("topbar_army_tooltip"), sub);
+		text::add_line_break_to_layout_box(state, contents, box);
+		text::add_to_layout_box(state, contents, box, std::string_view("Manpower: "));
+		text::add_to_layout_box(state, contents, box, text::format_wholenum(int32_t(state.world.nation_get_manpower(nation_id))));
+		text::add_to_layout_box(state, contents, box, std::string_view(" / "));
+		text::add_to_layout_box(state, contents, box, text::format_wholenum(int32_t(state.world.nation_get_max_manpower(nation_id))));
+		text::add_to_layout_box(state, contents, box, std::string_view(" (+"));
+		text::add_to_layout_box(state, contents, box, text::format_wholenum(int32_t(state.world.nation_get_monthly_manpower_gain(nation_id))));
+		text::add_to_layout_box(state, contents, box, std::string_view("/mo)"));
+		float upkeep_mult = military::army_over_force_limit_upkeep_multiplier(state, nation_id);
+		if(upkeep_mult > 1.01f) {
+			float reinf_mult = military::army_over_force_limit_reinforce_multiplier(state, nation_id);
+			float desertion = military::army_over_force_limit_desertion_rate(state, nation_id);
+			text::add_line_break_to_layout_box(state, contents, box);
+			text::add_to_layout_box(state, contents, box, std::string_view("Over Force Limit: +"), text::text_color::red);
+			text::add_to_layout_box(state, contents, box, text::format_wholenum(int32_t(std::round((upkeep_mult - 1.0f) * 100.0f))), text::text_color::red);
+			text::add_to_layout_box(state, contents, box, std::string_view("% Upkeep"), text::text_color::red);
+			if(reinf_mult < 0.99f) {
+				text::add_to_layout_box(state, contents, box, std::string_view(" | -"), text::text_color::red);
+				text::add_to_layout_box(state, contents, box, text::format_wholenum(int32_t(std::round((1.0f - reinf_mult) * 100.0f))), text::text_color::red);
+				text::add_to_layout_box(state, contents, box, std::string_view("% Reinforce"), text::text_color::red);
+			}
+			if(desertion > 0.001f) {
+				text::add_to_layout_box(state, contents, box, std::string_view(" | "), text::text_color::red);
+				text::add_to_layout_box(state, contents, box, text::format_float(desertion * 100.0f, 1), text::text_color::red);
+				text::add_to_layout_box(state, contents, box, std::string_view("% Desertion/mo"), text::text_color::red);
+			}
+		}
+		if(state.world.nation_get_war_exhaustion(nation_id) >= 1.0f) {
+			float we_mult = military::war_exhaustion_manpower_multiplier(state, nation_id);
+			text::add_line_break_to_layout_box(state, contents, box);
+			text::add_to_layout_box(state, contents, box, std::string_view("War Exhaustion Manpower Penalty: -"), text::text_color::yellow);
+			text::add_to_layout_box(state, contents, box, text::format_wholenum(int32_t(std::round((1.0f - we_mult) * 100.0f))), text::text_color::yellow);
+			text::add_to_layout_box(state, contents, box, std::string_view("%"), text::text_color::yellow);
+		}
 		text::close_layout_box(contents, box);
 	}
 };

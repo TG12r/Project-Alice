@@ -34,7 +34,11 @@
 namespace economy {
 
 dcon::province_id construction_get_location(const sys::state& state, dcon::province_land_construction_id con) {
-		return state.world.pop_get_province_from_pop_location( state.world.province_land_construction_get_pop(con));
+	auto tp = state.world.province_land_construction_get_target_province(con);
+	if(tp) {
+		return tp;
+	}
+	return state.world.pop_get_province_from_pop_location(state.world.province_land_construction_get_pop(con));
 }
 dcon::province_id construction_get_location(const sys::state& state, dcon::province_naval_construction_id con) {
 	return state.world.province_naval_construction_get_province(con);
