@@ -789,3 +789,157 @@ TEST_CASE("trade contracts fiscal desperation and factory machine parts", "[misc
 	economy::update_trade_contracts_daily(*state);
 	REQUIRE(!economy::trade_contract_exists_between(*state, seller, buyer, cid_arms));
 }
+
+TEST_CASE("dynamic peace resource tribute disarmament and warscore jingoism", "[misc_tests]") {
+	std::unique_ptr<sys::state> state = std::make_unique<sys::state>();
+	state->current_scene.game_in_progress = true;
+	state->current_date = sys::date{ 100 };
+	state->defines.reparations_years = 5.0f;
+	state->defines.disarmament_army_hit = 0.0f;
+	state->defines.wargoal_jingoism_requirement = 0.07f;
+	state->defines.gw_wargoal_jingoism_requirement_mod = 0.5f;
+	state->defines.max_warscore_from_battles = 60.0f;
+
+	// Reserve index 0 for economy::money(0)
+	auto cid_money = state->world.create_commodity();
+	state->world.commodity_set_money_rgo(cid_money, true);
+	auto cid_coal = state->world.create_commodity();
+	state->world.commodity_set_name(cid_coal, state->add_key_win1252(std::string_view("coal")));
+	state->world.commodity_set_cost(cid_coal, 2.3f);
+
+	uint32_t csz = state->world.commodity_size();
+	state->world.market_resize_supply(csz);
+	state->world.market_resize_demand(csz);
+	state->world.market_resize_price(csz);
+	state->world.market_resize_government_stockpile(csz);
+	state->world.nation_resize_total_stockpiles(csz);
+	state->world.nation_resize_unlocked_commodities(csz);
+	state->world.nation_resize_drawing_on_stockpiles(csz);
+
+	auto winner = state->world.create_nation();
+	auto loser = state->world.create_nation();
+	auto nsz = state->world.nation_size();
+	state->world.nation_resize_is_at_war_with(nsz);
+	state->world.nation_resize_is_on_same_side_in_war_with(nsz);
+	state->world.nation_resize_is_in_common_war_with(nsz);
+	state->world.nation_resize_modifier_values(sys::national_mod_offsets::count);
+	state->world.province_resize_modifier_values(sys::provincial_mod_offsets::count);
+	state->world.province_resize_building_level(economy::max_building_types);
+
+	state->world.nation_set_owned_province_count(winner, uint16_t(1));
+	state->world.nation_set_owned_province_count(loser, uint16_t(1));
+	state->world.nation_set_treasury(winner, 0.0f); // even with 0 cash, forced tribute delivers free!
+	state->world.nation_set_treasury(loser, 500.0f);
+	state->world.nation_set_military_spending(loser, int8_t(100));
+	state->world.nation_set_war_exhaustion(loser, 0.0f);
+
+	auto p_win = state->world.create_province();
+	auto si_win = state->world.create_state_instance();
+	state->world.force_create_state_ownership(si_win, winner);
+	state->world.force_create_state_control(si_win, winner);
+	state->world.force_create_province_ownership(p_win, winner);
+	state->world.province_set_state_membership(p_win, si_win);
+	state->world.nation_set_capital(winner, p_win);
+	auto m_win = state->world.create_market();
+	state->world.force_create_local_market(m_win, si_win);
+
+	auto p_lose = state->world.create_province();
+	auto si_lose = state->world.create_state_instance();
+	state->world.force_create_state_ownership(si_lose, loser);
+	state->world.force_create_state_control(si_lose, loser);
+	state->world.force_create_province_ownership(p_lose, loser);
+	state->world.province_set_state_membership(p_lose, si_lose);
+	state->world.nation_set_capital(loser, p_lose);
+	auto m_lose = state->world.create_market();
+	state->world.force_create_local_market(m_lose, si_lose);
+
+	state->world.market_set_supply(m_lose, cid_coal, 40.0f);
+	state->world.market_set_demand(m_lose, cid_coal, 10.0f);
+	state->world.market_set_price(m_lose, cid_coal, 2.5f);
+
+	// 1) peace_offer cost includes +15 for resource tribute and +25 for dynamic disarmament
+	auto war = state->world.create_war();
+	state->world.war_set_primary_attacker(war, winner);
+	state->world.war_set_primary_defender(war, loser);
+	state->world.war_set_is_great(war, false);
+	auto wp_win = state->world.force_create_war_participant(war, winner);
+	state->world.war_participant_set_is_attacker(wp_win, true);
+	auto wp_lose = state->world.force_create_war_participant(war, loser);
+	state->world.war_participant_set_is_attacker(wp_lose, false);
+
+	auto offer = state->world.create_peace_offer();
+	state->world.peace_offer_set_nation_from_pending_peace_offer(offer, winner);
+	state->world.peace_offer_set_target(offer, loser);
+	state->world.peace_offer_set_war_from_war_settlement(offer, war);
+	state->world.peace_offer_set_is_concession(offer, false);
+	REQUIRE(military::cost_of_peace_offer(*state, offer) == 0);
+
+	state->world.peace_offer_set_tribute_commodity(offer, cid_coal);
+	REQUIRE(military::cost_of_peace_offer(*state, offer) == military::peace_cost_resource_tribute);
+
+	state->world.peace_offer_set_demand_disarmament(offer, true);
+	REQUIRE(military::cost_of_peace_offer(*state, offer) == military::peace_cost_resource_tribute + military::peace_cost_dynamic_disarmament);
+
+	// 2) warscore-based jingoism relaxation
+	state->world.war_set_attacker_battle_score(war, 10.0f);
+	REQUIRE(military::effective_wargoal_jingoism_requirement(*state, war, winner, loser) == Approx(0.07f));
+	state->world.war_set_attacker_battle_score(war, 25.0f);
+	REQUIRE(military::effective_wargoal_jingoism_requirement(*state, war, winner, loser) == Approx(0.035f));
+	state->world.war_set_attacker_battle_score(war, 37.5f);
+	REQUIRE(military::effective_wargoal_jingoism_requirement(*state, war, winner, loser) == Approx(0.0175f));
+	state->world.war_set_attacker_battle_score(war, 50.0f);
+	REQUIRE(military::effective_wargoal_jingoism_requirement(*state, war, winner, loser) == Approx(0.0f));
+
+	// 3) implement_peace_offer creates forced tribute + disarms loser manpower
+	military::update_nation_manpower(*state, loser);
+	float pre_max_mp = state->world.nation_get_max_manpower(loser);
+	float pre_cur_mp = state->world.nation_get_manpower(loser);
+	float pre_gain_mp = state->world.nation_get_monthly_manpower_gain(loser);
+
+	military::implement_peace_offer(*state, offer);
+
+	REQUIRE(military::is_nation_disarmed(*state, loser));
+	REQUIRE(state->world.nation_get_manpower(loser) == Approx(pre_cur_mp * 0.50f));
+	REQUIRE(state->world.nation_get_max_manpower(loser) == Approx(pre_max_mp * 0.50f));
+	REQUIRE(state->world.nation_get_monthly_manpower_gain(loser) < pre_gain_mp * 0.50f);
+
+	// Restore after disarmament expiration
+	state->current_date = state->world.nation_get_disarmed_until(loser) + 1;
+	REQUIRE(!military::is_nation_disarmed(*state, loser));
+	military::update_nation_manpower(*state, loser);
+	REQUIRE(state->world.nation_get_max_manpower(loser) == Approx(pre_max_mp));
+
+	// Reset date to right after peace to verify forced tribute lifecycle
+	state->current_date = sys::date{ 100 };
+	dcon::trade_contract_id trib{};
+	state->world.for_each_trade_contract([&](dcon::trade_contract_id id) {
+		if(state->world.trade_contract_get_is_reparation(id)) {
+			trib = id;
+		}
+	});
+	REQUIRE(bool(trib));
+	REQUIRE(state->world.trade_contract_get_seller(trib) == loser);
+	REQUIRE(state->world.trade_contract_get_buyer(trib) == winner);
+	REQUIRE(state->world.trade_contract_get_price_multiplier(trib) == Approx(0.0f));
+	REQUIRE(state->world.trade_contract_get_amount(trib) == Approx(10.0f)); // 25% of 40.0
+
+	// 4) Loser cannot cancel; winner can forgive; embargo does not break tribute; delivers free with 0 winner cash
+	REQUIRE(!command::can_cancel_trade_contract(*state, loser, trib));
+	REQUIRE(command::can_cancel_trade_contract(*state, winner, trib));
+
+	auto urel = state->world.force_create_unilateral_relationship(loser, winner);
+	state->world.unilateral_relationship_set_embargo(urel, true);
+	state->world.nation_set_is_at_war_with(winner, loser, false);
+	state->world.nation_set_is_at_war_with(loser, winner, false);
+
+	economy::update_trade_contracts_daily(*state);
+	REQUIRE(state->world.trade_contract_is_valid(trib));
+	REQUIRE(state->world.nation_get_total_stockpiles(winner, cid_coal) == Approx(10.0f));
+	REQUIRE(state->world.nation_get_treasury(winner) == Approx(0.0f));
+	REQUIRE(state->world.nation_get_treasury(loser) == Approx(500.0f));
+
+	// Auto-expires once current_date >= expires_date
+	state->current_date = state->world.trade_contract_get_expires_date(trib);
+	economy::update_trade_contracts_daily(*state);
+	REQUIRE(!state->world.trade_contract_is_valid(trib));
+}

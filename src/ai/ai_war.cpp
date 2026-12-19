@@ -2187,6 +2187,23 @@ bool will_accept_peace_offer(sys::state& state, dcon::nation_id n, dcon::nation_
 			}
 		}
 	}
+	int32_t dyn_cost = 0;
+	if(state.world.peace_offer_get_tribute_commodity(p)) {
+		dyn_cost += military::peace_cost_resource_tribute;
+	}
+	if(state.world.peace_offer_get_demand_disarmament(p)) {
+		dyn_cost += military::peace_cost_dynamic_disarmament;
+	}
+	if(dyn_cost > 0) {
+		overall_po_value += dyn_cost;
+		if(!is_concession) {
+			target_personal_po_value += dyn_cost;
+			potential_peace_score_against += dyn_cost;
+		} else {
+			my_side_against_target += dyn_cost;
+			my_po_target += dyn_cost;
+		}
+	}
 	return will_accept_peace_offer_value(
 		state,
 		n,

@@ -220,16 +220,10 @@ public:
 
 						auto totalpop = state.world.nation_get_demographics(state.local_player_nation, demographics::total);
 						auto jingoism_perc = totalpop > 0 ? state.world.nation_get_demographics(state.local_player_nation, demographics::to_key(state, state.culture_definitions.jingoism)) / totalpop : 0.0f;
-						if(state.world.war_get_is_great(w)) {
-							if(jingoism_perc >= state.defines.wargoal_jingoism_requirement * state.defines.gw_wargoal_jingoism_requirement_mod) {
-								row_contents.push_back(cb_type);
-								continue;
-							}
-						} else {
-							if(jingoism_perc >= state.defines.wargoal_jingoism_requirement) {
-								row_contents.push_back(cb_type);
-								continue;
-							}
+						float req_jingoism = military::effective_wargoal_jingoism_requirement(state, w, state.local_player_nation, content);
+						if(req_jingoism <= 0.0f || jingoism_perc >= req_jingoism) {
+							row_contents.push_back(cb_type);
+							continue;
 						}
 					} else {
 						// CB has been pre-fabricated

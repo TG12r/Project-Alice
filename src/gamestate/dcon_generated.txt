@@ -3309,6 +3309,16 @@ object {
 		type{ bitfield }
 		tag{ save }
 	}
+	property{
+		name{ tribute_commodity }
+		type{ commodity_id }
+		tag{ save }
+	}
+	property{
+		name{ demand_disarmament }
+		type{ bitfield }
+		tag{ save }
+	}
 }
 relationship{
 	name{ pending_peace_offer }
@@ -5494,6 +5504,16 @@ object{
 	}
 	property{
 		name{ is_one_time }
+		type{ bitfield }
+		tag{ save }
+	}
+	property{
+		name{ expires_date }
+		type{ sys::date }
+		tag{ save }
+	}
+	property{
+		name{ is_reparation }
 		type{ bitfield }
 		tag{ save }
 	}

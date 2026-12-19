@@ -1707,14 +1707,25 @@ public:
 		auto seller = state.world.trade_contract_get_seller(tc);
 		auto cid = state.world.trade_contract_get_commodity(tc);
 		bool is_buying = (buyer == player);
+		bool is_rep = state.world.trade_contract_get_is_reparation(tc);
 		auto other = is_buying ? seller : buyer;
-		std::string dir = is_buying ? "[COMPRA] " : "[VENTA] ";
 		std::string good_name = text::produce_simple_string(state, state.world.commodity_get_name(cid));
-		std::string msg = dir + good_name + (is_buying ? " <- " : " -> ") + get_nation_display_name(state, other) + "\n";
 		float req_amt = state.world.trade_contract_get_amount(tc);
+		float tot_del = state.world.trade_contract_get_total_delivered(tc);
+		if(is_rep) {
+			std::string dir = is_buying ? "[TRIBUTO +] " : "[TRIBUTO -] ";
+			std::string msg = dir + good_name + (is_buying ? " <- " : " -> ") + get_nation_display_name(state, other) + "\n";
+			auto exp = state.world.trade_contract_get_expires_date(tc);
+			uint32_t days_left = (exp && exp.value > state.current_date.value) ? (exp.value - state.current_date.value) : 0u;
+			uint32_t months_left = (days_left + 29u) / 30u;
+			msg += fmt_num1(req_amt) + "/d GRATIS | Total: " + fmt_num1(tot_del) + " | Restan: " + std::to_string(months_left) + "m";
+			set_text(state, msg);
+			return;
+		}
+		std::string dir = is_buying ? "[COMPRA] " : "[VENTA] ";
+		std::string msg = dir + good_name + (is_buying ? " <- " : " -> ") + get_nation_display_name(state, other) + "\n";
 		float mult = state.world.trade_contract_get_price_multiplier(tc);
 		float last_del = state.world.trade_contract_get_last_delivered(tc);
-		float tot_del = state.world.trade_contract_get_total_delivered(tc);
 		uint32_t created = state.world.trade_contract_get_created_date(tc).value;
 		uint32_t days_active = (state.current_date.value > created) ? (state.current_date.value - created) : 0u;
 		uint32_t months_active = days_active / 30u;
@@ -1737,10 +1748,53 @@ public:
 		button_element_base::on_create(state);
 		set_button_text(state, "Cancelar");
 	}
+	void on_update(sys::state& state) noexcept override {
+		auto tc = retrieve<dcon::trade_contract_id>(state, parent);
+		auto player = state.local_player_nation;
+		if(!tc || !player) {
+			disabled = true;
+			return;
+		}
+		bool is_rep = state.world.trade_contract_get_is_reparation(tc);
+		if(is_rep) {
+			auto seller = state.world.trade_contract_get_seller(tc);
+			auto exp = state.world.trade_contract_get_expires_date(tc);
+			if(player == seller && exp && state.current_date < exp) {
+				disabled = true;
+				set_button_text(state, "Bloqueado");
+			} else {
+				disabled = false;
+				set_button_text(state, "Perdonar");
+			}
+		} else {
+			disabled = false;
+			set_button_text(state, "Cancelar");
+		}
+	}
 	void button_action(sys::state& state) noexcept override {
 		auto tc = retrieve<dcon::trade_contract_id>(state, parent);
 		if(tc && state.local_player_nation) {
 			command::cancel_trade_contract(state, state.local_player_nation, tc);
+		}
+	}
+	tooltip_behavior has_tooltip(sys::state& state) noexcept override {
+		return tooltip_behavior::variable_tooltip;
+	}
+	void update_tooltip(sys::state& state, int32_t x, int32_t y, text::columnar_layout& contents) noexcept override {
+		auto tc = retrieve<dcon::trade_contract_id>(state, parent);
+		auto player = state.local_player_nation;
+		if(!tc || !player) {
+			return;
+		}
+		if(state.world.trade_contract_get_is_reparation(tc)) {
+			auto seller = state.world.trade_contract_get_seller(tc);
+			auto box = text::open_layout_box(contents);
+			if(player == seller) {
+				text::add_to_layout_box(state, contents, box, std::string_view("Tributo de guerra: no se puede cancelar hasta que expire."));
+			} else {
+				text::add_to_layout_box(state, contents, box, std::string_view("Perdonar anticipadamente este tributo de guerra (sin penalizacion)."));
+			}
+			text::close_layout_box(contents, box);
 		}
 	}
 };

@@ -3717,13 +3717,9 @@ bool can_add_war_goal(sys::state& state, dcon::nation_id source, dcon::war_id w,
 				auto totalpop = state.world.nation_get_demographics(source, demographics::total);
 				auto jingoism_perc = totalpop > 0 ? state.world.nation_get_demographics(source, demographics::to_key(state, state.culture_definitions.jingoism)) / totalpop : 0.0f;
 
-				if(state.world.war_get_is_great(w)) {
-					if(jingoism_perc < state.defines.wargoal_jingoism_requirement * state.defines.gw_wargoal_jingoism_requirement_mod)
-						return false;
-				} else {
-					if(jingoism_perc < state.defines.wargoal_jingoism_requirement)
-						return false;
-				}
+				float req_jingoism = military::effective_wargoal_jingoism_requirement(state, w, source, target);
+				if(req_jingoism > 0.0f && jingoism_perc < req_jingoism)
+					return false;
 			}
 		}
 	}
@@ -3913,6 +3909,48 @@ bool can_add_to_peace_offer(sys::state& state, dcon::nation_id source, dcon::war
 void execute_add_to_peace_offer(sys::state& state, dcon::nation_id source, dcon::wargoal_id goal) {
 	auto pending = state.world.nation_get_peace_offer_from_pending_peace_offer(source);
 	state.world.force_create_peace_offer_item(pending, goal);
+}
+
+void set_peace_dynamic_terms(sys::state& state, dcon::nation_id source, dcon::commodity_id tribute_commodity, bool demand_disarmament) {
+	command_data p{ command_type::set_peace_dynamic_terms, state.local_player_id };
+	peace_dynamic_terms_data data{};
+	data.tribute_commodity = tribute_commodity;
+	data.demand_disarmament = demand_disarmament;
+	p << data;
+	add_to_command_queue(state, p);
+}
+
+bool can_set_peace_dynamic_terms(sys::state& state, dcon::nation_id source, dcon::commodity_id tribute_commodity, bool demand_disarmament) {
+	(void)demand_disarmament;
+	if(!state.current_scene.game_in_progress || !source) {
+		return false;
+	}
+	auto pending = state.world.nation_get_peace_offer_from_pending_peace_offer(source);
+	if(!pending) {
+		return false;
+	}
+	auto war = state.world.peace_offer_get_war_from_war_settlement(pending);
+	if(!war) {
+		return false;
+	}
+	if(tribute_commodity) {
+		auto target = state.world.peace_offer_get_target(pending);
+		bool is_concession = state.world.peace_offer_get_is_concession(pending);
+		dcon::nation_id dyn_loser = is_concession ? source : target;
+		if(economy::compute_reparation_tribute_amount(state, dyn_loser, tribute_commodity) <= 0.0f) {
+			return false;
+		}
+	}
+	return true;
+}
+
+void execute_set_peace_dynamic_terms(sys::state& state, dcon::nation_id source, dcon::commodity_id tribute_commodity, bool demand_disarmament) {
+	if(!can_set_peace_dynamic_terms(state, source, tribute_commodity, demand_disarmament)) {
+		return;
+	}
+	auto pending = state.world.nation_get_peace_offer_from_pending_peace_offer(source);
+	state.world.peace_offer_set_tribute_commodity(pending, tribute_commodity);
+	state.world.peace_offer_set_demand_disarmament(pending, demand_disarmament);
 }
 
 void add_to_crisis_peace_offer(sys::state& state, dcon::nation_id source, dcon::nation_id wargoal_from, dcon::nation_id target,
@@ -6850,6 +6888,12 @@ bool can_cancel_trade_contract(sys::state& state, dcon::nation_id source, dcon::
 	}
 	auto seller = state.world.trade_contract_get_seller(contract);
 	auto buyer = state.world.trade_contract_get_buyer(contract);
+	if(state.world.trade_contract_get_is_reparation(contract)) {
+		auto exp = state.world.trade_contract_get_expires_date(contract);
+		if(exp && state.current_date < exp) {
+			return source == buyer; // Only the winner can forgive a forced tribute before expiration
+		}
+	}
 	return source == seller || source == buyer;
 }
 
@@ -6858,10 +6902,11 @@ void execute_cancel_trade_contract(sys::state& state, dcon::nation_id source, dc
 		return;
 	}
 	bool was_active = !state.world.trade_contract_get_is_pending(contract);
+	bool was_reparation = state.world.trade_contract_get_is_reparation(contract);
 	auto seller = state.world.trade_contract_get_seller(contract);
 	auto buyer = state.world.trade_contract_get_buyer(contract);
 	state.world.delete_trade_contract(contract);
-	if(was_active && seller && buyer) {
+	if(was_active && !was_reparation && seller && buyer) {
 		nations::adjust_relationship(state, seller, buyer, -5.0f);
 	}
 }
@@ -7532,6 +7577,11 @@ bool can_perform_command(sys::state& state, command_data& c) {
 	{
 		auto& data = c.get_payload<cancel_trade_contract_data>();
 		return can_cancel_trade_contract(state, source, data.contract);
+	}
+	case command_type::set_peace_dynamic_terms:
+	{
+		auto& data = c.get_payload<peace_dynamic_terms_data>();
+		return can_set_peace_dynamic_terms(state, source, data.tribute_commodity, data.demand_disarmament);
 	}
 
 		// common mp commands
@@ -8573,6 +8623,12 @@ void execute_command(sys::state& state, command_data& c) {
 	{
 		auto& data = c.get_payload<cancel_trade_contract_data>();
 		execute_cancel_trade_contract(state, source_nation, data.contract);
+		break;
+	}
+	case command_type::set_peace_dynamic_terms:
+	{
+		auto& data = c.get_payload<peace_dynamic_terms_data>();
+		execute_set_peace_dynamic_terms(state, source_nation, data.tribute_commodity, data.demand_disarmament);
 		break;
 	}
 	}

@@ -8,6 +8,7 @@
 #include "text.hpp"
 #include "notifications.hpp"
 #include "prng.hpp"
+#include <algorithm>
 #include <cmath>
 #include <unordered_map>
 
@@ -335,7 +336,8 @@ float execute_single_trade_delivery(
 	float price_multiplier,
 	bool is_one_time,
 	bool proposer_is_buyer,
-	float already_exported_today
+	float already_exported_today,
+	bool is_reparation
 ) {
 	if(!seller || !buyer || !cid || seller == buyer || req_amount <= 0.0f) {
 		return 0.0f;
@@ -343,11 +345,11 @@ float execute_single_trade_delivery(
 	if(state.world.nation_get_owned_province_count(seller) == 0 || state.world.nation_get_owned_province_count(buyer) == 0) {
 		return 0.0f;
 	}
-	if(military::are_at_war(state, seller, buyer) || economy::embargo_exists(state, seller, buyer).combined) {
+	if(military::are_at_war(state, seller, buyer) || (!is_reparation && economy::embargo_exists(state, seller, buyer).combined)) {
 		return 0.0f;
 	}
 
-	float mult = std::clamp(price_multiplier, 0.5f, 2.0f);
+	float mult = is_reparation ? 0.0f : std::clamp(price_multiplier, 0.5f, 2.0f);
 	auto seller_bal = get_nation_commodity_balance(state, seller, cid);
 	float output_cap = is_one_time
 		? std::max(seller_bal.surplus * 2.0f, seller_bal.production)
@@ -355,24 +357,29 @@ float execute_single_trade_delivery(
 	float effective_output_cap = std::max(0.0f, output_cap - std::max(0.0f, already_exported_today));
 	float max_deliverable = std::min(req_amount, std::max(0.0f, effective_output_cap + seller_bal.stockpile));
 
-	float unit_price = seller_bal.avg_price * mult;
-	if(unit_price <= 0.0f) {
-		unit_price = 1.0f;
+	float delivered = max_deliverable;
+	float unit_price = 0.0f;
+	if(!is_reparation) {
+		unit_price = seller_bal.avg_price * mult;
+		if(unit_price <= 0.0f) {
+			unit_price = 1.0f;
+		}
+		float buyer_treasury = state.world.nation_get_treasury(buyer);
+		if(buyer_treasury <= 0.0f) {
+			return 0.0f;
+		}
+		float max_affordable = buyer_treasury / unit_price;
+		delivered = std::min(max_deliverable, max_affordable);
 	}
-
-	float buyer_treasury = state.world.nation_get_treasury(buyer);
-	if(buyer_treasury <= 0.0f) {
-		return 0.0f;
-	}
-	float max_affordable = buyer_treasury / unit_price;
-	float delivered = std::min(max_deliverable, max_affordable);
 	if(delivered <= 0.001f) {
 		return 0.0f;
 	}
 
-	float total_cash = delivered * unit_price;
-	state.world.nation_set_treasury(buyer, buyer_treasury - total_cash);
-	state.world.nation_set_treasury(seller, state.world.nation_get_treasury(seller) + total_cash);
+	if(!is_reparation) {
+		float total_cash = delivered * unit_price;
+		state.world.nation_set_treasury(buyer, state.world.nation_get_treasury(buyer) - total_cash);
+		state.world.nation_set_treasury(seller, state.world.nation_get_treasury(seller) + total_cash);
+	}
 
 	auto buyer_market = get_nation_capital_market(state, buyer);
 	if(buyer_market && uint32_t(cid.index()) < state.world.market_get_government_stockpile_size()) {
@@ -385,7 +392,7 @@ float execute_single_trade_delivery(
 		consume_nation_government_stockpile(state, seller, seller_market, cid, from_stockpile);
 	}
 
-	if(is_one_time) {
+	if(is_one_time && !is_reparation) {
 		float gain = compute_trade_relation_gain(state, cid, delivered, unit_price, mult, proposer_is_buyer, 0u, true);
 		auto rel_id = state.world.get_diplomatic_relation_by_diplomatic_pair(seller, buyer);
 		float cur_rel = rel_id ? state.world.diplomatic_relation_get_value(rel_id) : 0.0f;
@@ -395,6 +402,77 @@ float execute_single_trade_delivery(
 	}
 
 	return delivered;
+}
+
+float compute_reparation_tribute_amount(sys::state const& state, dcon::nation_id loser, dcon::commodity_id cid) {
+	if(!loser || !cid || state.world.commodity_get_money_rgo(cid)) {
+		return 0.0f;
+	}
+	auto bal = get_nation_commodity_balance(state, loser, cid);
+	if(bal.production <= 0.05f && bal.stockpile <= 0.05f) {
+		return 0.0f;
+	}
+	return std::clamp(bal.production * 0.25f, 2.0f, 40.0f);
+}
+
+dcon::trade_contract_id create_reparation_trade_contract(sys::state& state, dcon::nation_id loser, dcon::nation_id winner, dcon::commodity_id cid, int32_t duration_days) {
+	if(!loser || !winner || !cid || loser == winner) {
+		return dcon::trade_contract_id{};
+	}
+	float amt = compute_reparation_tribute_amount(state, loser, cid);
+	if(amt <= 0.0f) {
+		return dcon::trade_contract_id{};
+	}
+	auto tc = state.world.create_trade_contract();
+	state.world.trade_contract_set_seller(tc, loser);
+	state.world.trade_contract_set_buyer(tc, winner);
+	state.world.trade_contract_set_proposer(tc, winner);
+	state.world.trade_contract_set_commodity(tc, cid);
+	state.world.trade_contract_set_amount(tc, amt);
+	state.world.trade_contract_set_price_multiplier(tc, 0.0f);
+	state.world.trade_contract_set_created_date(tc, state.current_date);
+	state.world.trade_contract_set_expires_date(tc, state.current_date + std::max<int32_t>(30, duration_days));
+	state.world.trade_contract_set_last_delivered(tc, 0.0f);
+	state.world.trade_contract_set_total_delivered(tc, 0.0f);
+	state.world.trade_contract_set_is_pending(tc, false);
+	state.world.trade_contract_set_is_one_time(tc, false);
+	state.world.trade_contract_set_is_reparation(tc, true);
+	return tc;
+}
+
+std::vector<dcon::commodity_id> get_top_produced_commodities(sys::state const& state, dcon::nation_id target, size_t max_count) {
+	std::vector<dcon::commodity_id> out;
+	if(!target || max_count == 0) {
+		return out;
+	}
+	struct cand {
+		dcon::commodity_id cid{};
+		float production = 0.0f;
+	};
+	std::vector<cand> cands;
+	uint32_t num_commodities = state.world.commodity_size();
+	for(uint32_t ci = 1; ci < num_commodities; ++ci) {
+		dcon::commodity_id cid{ dcon::commodity_id::value_base_t(ci) };
+		if(state.world.commodity_get_money_rgo(cid)) {
+			continue;
+		}
+		auto bal = get_nation_commodity_balance(state, target, cid);
+		if(bal.production > 0.05f || bal.stockpile > 0.05f) {
+			cands.push_back({ cid, bal.production });
+		}
+	}
+	std::sort(cands.begin(), cands.end(), [](cand const& a, cand const& b) {
+		if(std::abs(a.production - b.production) > 0.001f) {
+			return a.production > b.production;
+		}
+		return a.cid.index() < b.cid.index();
+	});
+	size_t n = std::min(max_count, cands.size());
+	out.reserve(n);
+	for(size_t i = 0; i < n; ++i) {
+		out.push_back(cands[i].cid);
+	}
+	return out;
 }
 
 void update_trade_contracts_daily(sys::state& state) {
@@ -423,7 +501,14 @@ void update_trade_contracts_daily(sys::state& state) {
 			return;
 		}
 
-		if(military::are_at_war(state, seller, buyer) || economy::embargo_exists(state, seller, buyer).combined) {
+		bool is_rep = state.world.trade_contract_get_is_reparation(id);
+		auto exp = state.world.trade_contract_get_expires_date(id);
+		if(is_rep && exp && state.current_date >= exp) {
+			to_delete.push_back(id);
+			return;
+		}
+
+		if(military::are_at_war(state, seller, buyer) || (!is_rep && economy::embargo_exists(state, seller, buyer).combined)) {
 			to_delete.push_back(id);
 			return;
 		}
@@ -434,12 +519,12 @@ void update_trade_contracts_daily(sys::state& state) {
 		}
 
 		float req_amount = state.world.trade_contract_get_amount(id);
-		float mult = std::clamp(state.world.trade_contract_get_price_multiplier(id), 0.5f, 2.0f);
+		float mult = is_rep ? 0.0f : std::clamp(state.world.trade_contract_get_price_multiplier(id), 0.5f, 2.0f);
 		uint32_t created = state.world.trade_contract_get_created_date(id).value;
 		uint32_t days_active = (state.current_date.value > created) ? (state.current_date.value - created) : 0u;
 
-		// Monthly AI review: recovered or burdened AI cancels clearly unfavorable contracts after 60+ days
-		if(is_monthly_tick && days_active >= 60u) {
+		// Monthly AI review: recovered or burdened AI cancels clearly unfavorable contracts after 60+ days (never reparations)
+		if(!is_rep && is_monthly_tick && days_active >= 60u) {
 			if(!state.world.nation_get_is_player_controlled(seller)) {
 				auto ev = evaluate_ai_trade_offer(state, seller, buyer, cid, req_amount, mult, true);
 				if(ev.total_score < -15.0f) {
@@ -459,12 +544,12 @@ void update_trade_contracts_daily(sys::state& state) {
 		bool proposer_is_buyer = (state.world.trade_contract_get_proposer(id) == buyer);
 		uint64_t export_key = (uint64_t(seller.index()) << 16) | uint64_t(cid.index());
 		float already_exported = exported_today[export_key];
-		float delivered = execute_single_trade_delivery(state, seller, buyer, cid, req_amount, mult, false, proposer_is_buyer, already_exported);
+		float delivered = execute_single_trade_delivery(state, seller, buyer, cid, req_amount, mult, false, proposer_is_buyer, already_exported, is_rep);
 		exported_today[export_key] = already_exported + delivered;
 		state.world.trade_contract_set_last_delivered(id, delivered);
 		if(delivered > 0.001f) {
 			state.world.trade_contract_set_total_delivered(id, state.world.trade_contract_get_total_delivered(id) + delivered);
-			if(is_monthly_tick && delivered > 0.1f) {
+			if(!is_rep && is_monthly_tick && delivered > 0.1f) {
 				auto s_bal = get_nation_commodity_balance(state, seller, cid);
 				float unit_price = std::max(1.0f, s_bal.avg_price * mult);
 				float gain = compute_trade_relation_gain(state, cid, delivered, unit_price, mult, proposer_is_buyer, days_active, false);

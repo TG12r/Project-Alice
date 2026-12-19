@@ -914,6 +914,12 @@ public:
 			text::add_to_layout_box(state, contents, box, text::format_wholenum(int32_t(std::round((1.0f - we_mult) * 100.0f))), text::text_color::yellow);
 			text::add_to_layout_box(state, contents, box, std::string_view("%"), text::text_color::yellow);
 		}
+		if(military::is_nation_disarmed(state, nation_id)) {
+			text::add_line_break_to_layout_box(state, contents, box);
+			text::add_to_layout_box(state, contents, box, std::string_view("Desarmado hasta "), text::text_color::red);
+			text::add_to_layout_box(state, contents, box, text::date_to_string(state, state.world.nation_get_disarmed_until(nation_id)), text::text_color::red);
+			text::add_to_layout_box(state, contents, box, std::string_view(" (-50% MP max, -60% rec.)"), text::text_color::red);
+		}
 		text::close_layout_box(contents, box);
 	}
 };

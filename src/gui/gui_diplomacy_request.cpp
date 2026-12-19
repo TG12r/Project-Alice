@@ -4,6 +4,7 @@
 #include "gui_diplomacy_request_templates.hpp"
 #include "gui_templates.hpp"
 #include "commands.hpp"
+#include "economy_trade_contracts.hpp"
 
 namespace ui {
 
@@ -204,6 +205,37 @@ class diplomacy_request_desc_text : public scrollable_text {
 
 				is_wp = false;
 			});
+			{
+				auto peace_id = diplomacy_request.data.peace;
+				auto trib_cid = state.world.peace_offer_get_tribute_commodity(peace_id);
+				if(trib_cid) {
+					bool is_conc = state.world.peace_offer_get_is_concession(peace_id);
+					auto from_n = state.world.peace_offer_get_nation_from_pending_peace_offer(peace_id);
+					auto target_n = state.world.peace_offer_get_target(peace_id);
+					auto dyn_loser = is_conc ? from_n : target_n;
+					float amt = economy::compute_reparation_tribute_amount(state, dyn_loser, trib_cid);
+					auto yrs = std::max<int32_t>(1, int32_t(state.defines.reparations_years));
+					auto box = text::open_layout_box(contents);
+					text::add_to_layout_box(state, contents, box, std::string_view("Tributo de guerra: "));
+					text::add_to_layout_box(state, contents, box, text::produce_simple_string(state, state.world.commodity_get_name(trib_cid)));
+					text::add_to_layout_box(state, contents, box, std::string_view(" (~"));
+					text::add_to_layout_box(state, contents, box, text::format_float(amt, 1));
+					text::add_to_layout_box(state, contents, box, std::string_view("/d gratis por "));
+					text::add_to_layout_box(state, contents, box, std::to_string(yrs));
+					text::add_to_layout_box(state, contents, box, std::string_view(" anos)"));
+					text::close_layout_box(contents, box);
+					is_wp = false;
+				}
+				if(state.world.peace_offer_get_demand_disarmament(peace_id)) {
+					auto yrs = std::max<int32_t>(1, int32_t(state.defines.reparations_years));
+					auto box = text::open_layout_box(contents);
+					text::add_to_layout_box(state, contents, box, std::string_view("Desmilitarizacion forzada (-50% Manpower durante "));
+					text::add_to_layout_box(state, contents, box, std::to_string(yrs));
+					text::add_to_layout_box(state, contents, box, std::string_view(" anos)"));
+					text::close_layout_box(contents, box);
+					is_wp = false;
+				}
+			}
 			if(is_wp) {
 				text::add_line(state, contents, "peace_whitepeace");
 			}

@@ -2,6 +2,7 @@
 
 #include "dcon_generated_ids.hpp"
 #include "system_state_forward.hpp"
+#include <vector>
 
 namespace economy {
 
@@ -71,8 +72,13 @@ float execute_single_trade_delivery(
 	float price_multiplier,
 	bool is_one_time,
 	bool proposer_is_buyer = true,
-	float already_exported_today = 0.0f
+	float already_exported_today = 0.0f,
+	bool is_reparation = false
 );
+
+float compute_reparation_tribute_amount(sys::state const& state, dcon::nation_id loser, dcon::commodity_id cid);
+dcon::trade_contract_id create_reparation_trade_contract(sys::state& state, dcon::nation_id loser, dcon::nation_id winner, dcon::commodity_id cid, int32_t duration_days);
+std::vector<dcon::commodity_id> get_top_produced_commodities(sys::state const& state, dcon::nation_id target, size_t max_count = 12);
 
 void update_trade_contracts_daily(sys::state& state);
 void release_stockpiles_to_domestic_markets(sys::state& state);

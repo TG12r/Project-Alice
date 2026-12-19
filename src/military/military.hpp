@@ -407,6 +407,12 @@ void implement_war_goal(sys::state& state, dcon::war_id war, dcon::cb_type_id wa
 		dcon::national_identity_id wargoal_t);
 void implement_peace_offer(sys::state& state, dcon::peace_offer_id offer);
 void reject_peace_offer(sys::state& state, dcon::peace_offer_id offer);
+
+constexpr int32_t peace_cost_resource_tribute = 15;
+constexpr int32_t peace_cost_dynamic_disarmament = 25;
+bool is_nation_disarmed(sys::state const& state, dcon::nation_id n);
+void apply_nation_disarmament(sys::state& state, dcon::nation_id target);
+float effective_wargoal_jingoism_requirement(sys::state& state, dcon::war_id w, dcon::nation_id source, dcon::nation_id target);
 void add_truce(sys::state& state, dcon::nation_id a, dcon::nation_id b, int32_t days);
 
 void update_ticking_war_score(sys::state& state);

@@ -131,3 +131,31 @@ La pantalla principal de Comercio incluye:
   4. **Ofertas (N)**: propuestas entrantes de la IA o de otros jugadores con **Aceptar** / **Rechazar** (y **Retirar** en propuestas salientes MP).
 - **Panel lateral de detalle**: muestra contratos activos del bien, alerta de proveedor militar si es bien estratégico, botones **Comprar / Pedir** y **Vender / Ofrecer**, **Ver Productores** y **Panel Avanzado** (mantiene acceso al *trade dashboard* detallado de Project Alice).
 - **Pop-up bilateral de negociación**: tabla real ordenable por columnas (`Pais`, `Prod/Dem`, `Balance`, `Stock`, `Rel`, `Fiscal`, `Decision`) donde alternas **Comprar** / **Vender**, ajustas cantidad (`-5` a `+5`) y multiplicador (`0.75x`–`1.50x`), consultas tooltips de puntuación de IA y eliges entre **Comprar/Vender 1 vez** (transacción puntual inmediata sin contrato diario) o **Pedir/Ofrecer Diario** (contrato recurrente).
+
+---
+
+## 5. Paz Dinámica (`v2.2-peace`)
+
+Los tratados de paz se integran directamente con los **contratos bilaterales** y el **Manpower nacional**, mediante el panel **Cláusulas Dinámicas** dentro de la ventana de paz (sin requerir modificar `common/cb_types.txt`):
+
+### Tributo forzado de recursos (`+15 Warscore`, `0 Infamia`)
+- Permite exigir en el tratado de paz un recurso que produzca el perdedor (entre sus principales bienes producidos).
+- Al aceptarse la paz, crea automáticamente un contrato bilateral forzado (`is_reparation = true`) por el **25% de la producción diaria** del perdedor (acotado entre `2.0` y `40.0` u/día) a precio **`0.00x` (gratis)** durante `reparations_years` (5 años).
+- **Reglas del tributo**:
+  - El **perdedor no puede cancelarlo** hasta que expire (en **Trade → Contratos** aparece `[TRIBUTO -]` con botón `Bloqueado`).
+  - El **ganador sí puede perdonarlo** anticipadamente (`Perdonar`, sin penalización de relaciones).
+  - Ni los embargos ni la revisión mensual de la IA rompen el tributo; solo se cancela si estalla una nueva guerra o al expirar la fecha límite.
+  - No incrementa relaciones diplomáticas.
+
+### Desmilitarización real conectada a Manpower (`+25 Warscore`, `0 Infamia`)
+- Seleccionable directamente en la ventana de paz (`Desarme (+25 WS)`) y aplicada también a cualquier objetivo clásico con `po_disarmament`.
+- Además de cancelar reclutamientos y disolver la fracción habitual de ejércitos, **recorta el 50% del Manpower actual**, limita el **Manpower máximo al 50%** y reduce la **recuperación mensual en -60%** durante los 5 años de desarme.
+- El tooltip de **Manpower** en la barra superior muestra la fecha de fin del desarme y la penalización activa.
+
+### Relajación de jingoísmo por Warscore
+- Al añadir objetivos de guerra (`add_war_goal`), el requisito de jingoísmo se adapta al Warscore actual contra el objetivo:
+  - **`< 25%` Warscore**: requisito normal de jingoísmo.
+  - **`25%` a `50%` Warscore**: baja linealmente desde el `50%` hasta `0%`.
+  - **`>= 50%` Warscore**: **sin requisito de jingoísmo** (mantiene el costo habitual de puntos diplomáticos e infamia).
+
+> **Compatibilidad**: `v2.2-peace` amplía `peace_offer` y `trade_contract` en DCON y añade `alice_dynamic_peace_panel` en `assets/alice.gui`, incrementando `save_file_version` a `46`. Es necesario regenerar escenario en `launch_alice.exe` al actualizar.

@@ -7301,4 +7301,67 @@ guiTypes = {
 		Orientation = "UPPER_LEFT"
 		extends="diplomacy_country_facts"
     }
+
+	windowType = {
+		name = "alice_dynamic_peace_panel"
+		position = { x = 314 y = 232 }
+		size = { x = 198 y = 136 }
+		horizontalBorder = "0"
+		orientation = "UPPER_LEFT"
+
+		instantTextBoxType = {
+			name = "title"
+			position = { x = 4 y = 2 }
+			font = "vic_18"
+			borderSize = { x = 0 y = 0 }
+			text = "Clausulas Dinamicas"
+			maxWidth = 190
+			maxHeight = 20
+			format = centre
+		}
+		guiButtonType = {
+			name = "tribute_prev_btn"
+			position = { x = 4 y = 26 }
+			quadTextureSprite = "button-25-25"
+			buttonText = "<"
+			buttonFont = "vic_18_black"
+			clicksound = click
+		}
+		instantTextBoxType = {
+			name = "tribute_label"
+			position = { x = 34 y = 28 }
+			font = "vic_18"
+			borderSize = { x = 0 y = 0 }
+			text = ""
+			maxWidth = 128
+			maxHeight = 22
+			format = centre
+		}
+		guiButtonType = {
+			name = "tribute_next_btn"
+			position = { x = 166 y = 26 }
+			quadTextureSprite = "button-25-25"
+			buttonText = ">"
+			buttonFont = "vic_18_black"
+			clicksound = click
+		}
+		instantTextBoxType = {
+			name = "tribute_info"
+			position = { x = 4 y = 56 }
+			font = "vic_18"
+			borderSize = { x = 0 y = 0 }
+			text = ""
+			maxWidth = 190
+			maxHeight = 36
+			format = centre
+		}
+		guiButtonType = {
+			name = "disarm_toggle_btn"
+			position = { x = 10 y = 96 }
+			quadTextureSprite = "GFX_button_standard_177"
+			buttonText = ""
+			buttonFont = "vic_18_black"
+			clicksound = click
+		}
+	}
 }

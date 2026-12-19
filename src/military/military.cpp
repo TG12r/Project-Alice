@@ -21,6 +21,7 @@
 #include "commands_constants.hpp"
 #include "economy.hpp"
 #include "economy_templates.hpp"
+#include "economy_trade_contracts.hpp"
 #include "construction.hpp"
 #include "logistics.hpp"
 #include "validation.hpp"
@@ -1724,9 +1725,41 @@ float province_manpower_contribution(sys::state const& state, dcon::province_id 
 	return total;
 }
 
+bool is_nation_disarmed(sys::state const& state, dcon::nation_id n) {
+	auto until = state.world.nation_get_disarmed_until(n);
+	return bool(until) && state.current_date < until;
+}
+
+float effective_wargoal_jingoism_requirement(sys::state& state, dcon::war_id w, dcon::nation_id source, dcon::nation_id target) {
+	float base_req = state.world.war_get_is_great(w)
+		? (state.defines.wargoal_jingoism_requirement * state.defines.gw_wargoal_jingoism_requirement_mod)
+		: state.defines.wargoal_jingoism_requirement;
+	if(!w || !source || !target) {
+		return base_req;
+	}
+	float ws = 0.0f;
+	auto pa = state.world.war_get_primary_attacker(w);
+	auto pd = state.world.war_get_primary_defender(w);
+	if((pa == source && pd == target) || (pd == source && pa == target)) {
+		float pws = primary_warscore(state, w);
+		ws = (pa == source) ? pws : -pws;
+	} else {
+		ws = directed_warscore(state, w, source, target);
+	}
+	if(ws >= 50.0f) {
+		return 0.0f;
+	}
+	if(ws >= 25.0f) {
+		float t = (ws - 25.0f) / 25.0f; // 0.0 at 25% WS -> 1.0 at 50% WS
+		return base_req * 0.5f * (1.0f - t);
+	}
+	return base_req;
+}
+
 static void finalize_nation_manpower(sys::state& state, dcon::nation_id n, float raw_max) {
 	bool had_prev = state.world.nation_get_max_manpower(n) > 0.0f;
-	float max_mp = std::max(2000.0f, raw_max);
+	bool disarmed = is_nation_disarmed(state, n);
+	float max_mp = disarmed ? std::max(1000.0f, raw_max * 0.50f) : std::max(2000.0f, raw_max);
 	state.world.nation_set_max_manpower(n, max_mp);
 	if(!had_prev) {
 		state.world.nation_set_manpower(n, max_mp * 0.50f);
@@ -1738,7 +1771,8 @@ static void finalize_nation_manpower(sys::state& state, dcon::nation_id n, float
 	float defense_spending = std::clamp(float(state.world.nation_get_military_spending(n)) / 100.0f, 0.0f, 1.0f);
 	float ratio = nation_army_capacity_ratio(state, n);
 	float army_drain_mult = (ratio <= 0.50f) ? 1.0f : std::clamp(1.0f - ((ratio - 0.50f) / 0.50f) * 0.40f, 0.60f, 1.0f);
-	float monthly_gain = (max_mp / 180.0f) * (0.4f + 1.1f * defense_spending) * army_drain_mult * war_exhaustion_manpower_multiplier(state, n);
+	float disarm_gain_mult = disarmed ? 0.40f : 1.0f;
+	float monthly_gain = (max_mp / 180.0f) * (0.4f + 1.1f * defense_spending) * army_drain_mult * disarm_gain_mult * war_exhaustion_manpower_multiplier(state, n);
 	state.world.nation_set_monthly_manpower_gain(n, monthly_gain);
 }
 
@@ -2630,6 +2664,12 @@ int32_t cost_of_peace_offer(sys::state& state, dcon::peace_offer_id offer) {
 		total += peace_cost(state, war, wg.get_wargoal().get_type(), wg.get_wargoal().get_added_by(),
 				wg.get_wargoal().get_target_nation(), wg.get_wargoal().get_secondary_nation(), wg.get_wargoal().get_associated_state(),
 				wg.get_wargoal().get_associated_tag());
+	}
+	if(state.world.peace_offer_get_tribute_commodity(offer)) {
+		total += peace_cost_resource_tribute;
+	}
+	if(state.world.peace_offer_get_demand_disarmament(offer)) {
+		total += peace_cost_dynamic_disarmament;
 	}
 	return total;
 }
@@ -3864,6 +3904,69 @@ void take_from_sphere(sys::state& state, dcon::nation_id member, dcon::nation_id
 	});
 }
 
+void apply_nation_disarmament(sys::state& state, dcon::nation_id target) {
+	if(!target || state.world.nation_get_owned_province_count(target) == 0) {
+		return;
+	}
+	int32_t dur_days = std::max<int32_t>(365, int32_t(state.defines.reparations_years) * 365);
+	state.world.nation_set_disarmed_until(target, state.current_date + dur_days);
+
+	// Cancel all constructions
+	for(const auto po : state.world.nation_get_province_ownership(target)) {
+		auto lc = po.get_province().get_province_building_construction();
+		while(lc.begin() != lc.end()) {
+			state.world.delete_province_building_construction(*(lc.begin()));
+		}
+		auto nc = po.get_province().get_province_naval_construction();
+		while(nc.begin() != nc.end()) {
+			auto con = *(nc.begin());
+			economy::delete_unit_construction<economy::construction_completed::no>(state, con.id);
+		}
+	}
+
+	state.world.nation_for_each_state_ownership(target, [&](auto soid) {
+		auto sid = state.world.state_ownership_get_state(soid);
+		// update naval base flags
+		bool any_naval_base = false;
+		province::for_each_province_in_state_instance(state, sid, [&](auto pid) {
+			if(state.world.province_get_building_level(pid, uint8_t(economy::province_building_type::naval_base)) > 0) {
+				any_naval_base = true;
+			}
+		});
+
+		if(!any_naval_base) {
+			state.world.state_instance_set_naval_base_is_taken(sid, false);
+		}
+	});
+
+	auto uc = state.world.nation_get_province_land_construction(target);
+	while(uc.begin() != uc.end()) {
+		auto con = *(uc.begin());
+		economy::delete_unit_construction<economy::construction_completed::no>(state, con.id);
+	}
+	// Destroy units (fraction is disarmament hit)
+	if(state.defines.disarmament_army_hit > 0.f) {
+		auto ar = state.world.nation_get_army_control(target);
+		auto total = int32_t(ar.end() - ar.begin());
+		auto rem = int32_t(float(total) * state.defines.disarmament_army_hit);
+		auto it = ar.begin();
+		while(it != ar.end() && rem > 0) {
+			if((*it).get_army().get_army_battle_participation()) {
+				++it;
+			} else {
+				military::cleanup_army(state, (*it).get_army());
+				delete (&it);
+				new (&it) dcon::internal::iterator_nation_foreach_army_control_as_controller(ar.begin());
+				--rem;
+			}
+		}
+	}
+
+	// Cut active manpower immediately and refresh capped max/recovery
+	state.world.nation_set_manpower(target, state.world.nation_get_manpower(target) * 0.50f);
+	update_nation_manpower(state, target);
+}
+
 void implement_war_goal(sys::state& state, dcon::war_id war, dcon::cb_type_id wargoal, dcon::nation_id from,
 		dcon::nation_id target, dcon::nation_id secondary_nation, dcon::state_definition_id wargoal_state,
 		dcon::national_identity_id wargoal_t) {
@@ -4019,59 +4122,7 @@ void implement_war_goal(sys::state& state, dcon::war_id war, dcon::cb_type_id wa
 	// constructions are canceled. The nation is disarmed. Disarmament lasts until define:REPARATIONS_YEARS or the nation is at
 	// war again.
 	if((bits & cb_flag::po_disarmament) != 0) {
-		if(state.world.nation_get_owned_province_count(target) > 0) {
-			state.world.nation_set_disarmed_until(target, state.current_date + int32_t(state.defines.reparations_years) * 365);
-		}
-		// Cancel all constructions
-		for(const auto po : state.world.nation_get_province_ownership(target)) {
-			auto lc = po.get_province().get_province_building_construction();
-			while(lc.begin() != lc.end()) {
-				state.world.delete_province_building_construction(*(lc.begin()));
-			}
-			auto nc = po.get_province().get_province_naval_construction();
-			while(nc.begin() != nc.end()) {
-				auto con = *(nc.begin());
-				economy::delete_unit_construction<economy::construction_completed::no>(state, con.id);
-			}
-		}
-
-		state.world.nation_for_each_state_ownership(target, [&](auto soid) {
-			auto sid = state.world.state_ownership_get_state(soid);
-			// update naval base flags
-			bool any_naval_base = false;
-			province::for_each_province_in_state_instance(state, sid, [&](auto pid) {
-				if(state.world.province_get_building_level(pid, uint8_t(economy::province_building_type::naval_base)) > 0) {
-					any_naval_base = true;
-				}
-			});
-
-			if(!any_naval_base) {
-				state.world.state_instance_set_naval_base_is_taken(sid, false);
-			}
-		});
-
-		auto uc = state.world.nation_get_province_land_construction(target);
-		while(uc.begin() != uc.end()) {
-			auto con = *(uc.begin());
-			economy::delete_unit_construction<economy::construction_completed::no>(state, con.id);
-		}
-		// Destroy units (fraction is disarmament hit)
-		if(state.defines.disarmament_army_hit > 0.f) {
-			auto ar = state.world.nation_get_army_control(target);
-			auto total = int32_t(ar.end() - ar.begin());
-			auto rem = int32_t(float(total) * state.defines.disarmament_army_hit);
-			auto it = ar.begin();
-			while(it != ar.end() && rem > 0) {
-				if((*it).get_army().get_army_battle_participation()) {
-					++it;
-				} else {
-					military::cleanup_army(state, (*it).get_army());
-					delete (&it);
-					new (&it) dcon::internal::iterator_nation_foreach_army_control_as_controller(ar.begin());
-					--rem;
-				}
-			}
-		}
+		apply_nation_disarmament(state, target);
 	}
 
 	// po_reparations: the nation is set to pay reparations for define:REPARATIONS_YEARS
@@ -4569,6 +4620,24 @@ void implement_peace_offer(sys::state& state, dcon::peace_offer_id offer) {
 			wg.get_added_by(), wg.get_target_nation(), wg.get_secondary_nation(), wg.get_associated_state(), wg.get_associated_tag());
 		if((wg.get_type().get_type_bits() & military::cb_flag::po_status_quo) != 0)
 			contains_sq = true;
+	}
+
+	// Dynamic peace clauses: forced resource tribute + real disarmament with Manpower penalty
+	{
+		bool is_concession = state.world.peace_offer_get_is_concession(offer);
+		dcon::nation_id dyn_winner = is_concession ? target : from;
+		dcon::nation_id dyn_loser = is_concession ? from : target;
+		if(dyn_winner && dyn_loser
+		&& state.world.nation_get_owned_province_count(dyn_loser) > 0
+		&& state.world.nation_get_owned_province_count(dyn_winner) > 0) {
+			if(auto trib_cid = state.world.peace_offer_get_tribute_commodity(offer); trib_cid) {
+				int32_t dur_days = std::max<int32_t>(365, int32_t(state.defines.reparations_years) * 365);
+				economy::create_reparation_trade_contract(state, dyn_loser, dyn_winner, trib_cid, dur_days);
+			}
+			if(state.world.peace_offer_get_demand_disarmament(offer)) {
+				apply_nation_disarmament(state, dyn_loser);
+			}
+		}
 	}
 
 	if(war) {

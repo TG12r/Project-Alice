@@ -2,6 +2,7 @@
 
 #include "gui_element_types.hpp"
 #include "ai_war.hpp"
+#include "economy_trade_contracts.hpp"
 
 namespace ui {
 
@@ -259,6 +260,107 @@ public:
 
 struct send_offer { };
 
+struct cycle_tribute_cmd {
+	int8_t delta = 0;
+};
+
+struct toggle_dynamic_disarm_cmd { };
+
+struct dynamic_peace_state {
+	dcon::commodity_id tribute{};
+	float daily_amt = 0.0f;
+	bool disarm = false;
+	bool is_concession = false;
+};
+
+template<int8_t Delta>
+class diplomacy_peace_tribute_cycle_btn : public button_element_base {
+public:
+	void button_action(sys::state& state) noexcept override {
+		send(state, parent, cycle_tribute_cmd{ Delta });
+	}
+};
+
+class diplomacy_peace_tribute_label : public simple_text_element_base {
+public:
+	void on_update(sys::state& state) noexcept override {
+		auto st = retrieve<dynamic_peace_state>(state, parent);
+		if(!st.tribute) {
+			set_text(state, "Tributo: Ninguno");
+		} else {
+			set_text(state, text::produce_simple_string(state, state.world.commodity_get_name(st.tribute)));
+		}
+	}
+	tooltip_behavior has_tooltip(sys::state& state) noexcept override {
+		return tooltip_behavior::variable_tooltip;
+	}
+	void update_tooltip(sys::state& state, int32_t x, int32_t y, text::columnar_layout& contents) noexcept override {
+		auto box = text::open_layout_box(contents);
+		text::add_to_layout_box(state, contents, box, std::string_view("Tributo forzado de recurso (+15 Warscore, 0 Infamia)"));
+		text::add_line_break_to_layout_box(state, contents, box);
+		text::add_to_layout_box(state, contents, box, std::string_view("El perdedor entrega 25% de su produccion diaria GRATIS durante 5 anos."));
+		text::add_line_break_to_layout_box(state, contents, box);
+		text::add_to_layout_box(state, contents, box, std::string_view("No se puede cancelar ni embargar; el ganador puede perdonarlo."));
+		text::close_layout_box(contents, box);
+	}
+};
+
+class diplomacy_peace_tribute_info : public simple_text_element_base {
+public:
+	void on_update(sys::state& state) noexcept override {
+		auto st = retrieve<dynamic_peace_state>(state, parent);
+		if(!st.tribute) {
+			set_text(state, "Recurso: +15 WS (0 Inf.)");
+		} else {
+			auto yrs = std::max<int32_t>(1, int32_t(state.defines.reparations_years));
+			set_text(state, "~" + text::format_float(st.daily_amt, 1) + "/d x " + std::to_string(yrs) + "a (+15 WS)");
+		}
+	}
+};
+
+class diplomacy_peace_disarm_toggle_btn : public button_element_base {
+public:
+	void button_action(sys::state& state) noexcept override {
+		send(state, parent, toggle_dynamic_disarm_cmd{});
+	}
+	void on_update(sys::state& state) noexcept override {
+		auto st = retrieve<dynamic_peace_state>(state, parent);
+		set_button_text(state, st.disarm ? "[X] Desarme (+25 WS)" : "[ ] Desarme (+25 WS)");
+	}
+	tooltip_behavior has_tooltip(sys::state& state) noexcept override {
+		return tooltip_behavior::variable_tooltip;
+	}
+	void update_tooltip(sys::state& state, int32_t x, int32_t y, text::columnar_layout& contents) noexcept override {
+		auto box = text::open_layout_box(contents);
+		text::add_to_layout_box(state, contents, box, std::string_view("Desmilitarizacion forzada (+25 Warscore, 0 Infamia)"));
+		text::add_line_break_to_layout_box(state, contents, box);
+		text::add_to_layout_box(state, contents, box, std::string_view("Cancela reclutamientos, disuelve tropas y corta -50% Manpower inmediato."));
+		text::add_line_break_to_layout_box(state, contents, box);
+		text::add_to_layout_box(state, contents, box, std::string_view("Durante 5 anos: -50% Manpower max y -60% recuperacion mensual."));
+		text::close_layout_box(contents, box);
+	}
+};
+
+class diplomacy_dynamic_peace_panel : public window_element_base {
+public:
+	std::unique_ptr<element_base> make_child(sys::state& state, std::string_view name, dcon::gui_def_id id) noexcept override {
+		if(name == "title") {
+			return make_element_by_type<simple_text_element_base>(state, id);
+		} else if(name == "tribute_prev_btn") {
+			return make_element_by_type<diplomacy_peace_tribute_cycle_btn<-1>>(state, id);
+		} else if(name == "tribute_label") {
+			return make_element_by_type<diplomacy_peace_tribute_label>(state, id);
+		} else if(name == "tribute_next_btn") {
+			return make_element_by_type<diplomacy_peace_tribute_cycle_btn<1>>(state, id);
+		} else if(name == "tribute_info") {
+			return make_element_by_type<diplomacy_peace_tribute_info>(state, id);
+		} else if(name == "disarm_toggle_btn") {
+			return make_element_by_type<diplomacy_peace_disarm_toggle_btn>(state, id);
+		}
+		return nullptr;
+	}
+};
+
 class diplomacy_peace_send : public button_element_base {
 public:
 	void button_action(sys::state& state) noexcept override {
@@ -292,14 +394,56 @@ public:
 class diplomacy_setup_peace_dialog : public window_element_base { // eu3dialogtype
 	bool is_concession = false;
 	std::vector<toggled_wargoal> wargoals;
+	std::vector<dcon::commodity_id> tribute_candidates;
+	int32_t tribute_index = -1;
+	bool demand_disarmament = false;
+
+	dcon::commodity_id get_selected_tribute() const noexcept {
+		if(tribute_index >= 0 && size_t(tribute_index) < tribute_candidates.size()) {
+			return tribute_candidates[size_t(tribute_index)];
+		}
+		return dcon::commodity_id{};
+	}
+
+	int32_t get_dynamic_cost() const noexcept {
+		int32_t c = 0;
+		if(get_selected_tribute()) {
+			c += military::peace_cost_resource_tribute;
+		}
+		if(demand_disarmament) {
+			c += military::peace_cost_dynamic_disarmament;
+		}
+		return c;
+	}
+
+	void refresh_tribute_candidates(sys::state& state) {
+		auto target = retrieve<dcon::nation_id>(state, parent);
+		dcon::nation_id dyn_loser = is_concession ? state.local_player_nation : target;
+		tribute_candidates = economy::get_top_produced_commodities(state, dyn_loser, 12);
+		if(tribute_index >= int32_t(tribute_candidates.size())) {
+			tribute_index = -1;
+		}
+	}
 
 public:
+	void on_create(sys::state& state) noexcept override {
+		window_element_base::on_create(state);
+		auto it = state.ui_state.defs_by_name.find(state.lookup_key("alice_dynamic_peace_panel"));
+		if(it != state.ui_state.defs_by_name.end()) {
+			auto panel = make_element_by_type<diplomacy_dynamic_peace_panel>(state, it->second.definition);
+			add_child_to_front(std::move(panel));
+		}
+	}
+
 	void open_window(sys::state& state) {
 		wargoals.clear();
+		tribute_index = -1;
+		demand_disarmament = false;
 
 		auto target = retrieve<dcon::nation_id>(state, parent);
 		auto war = military::find_war_between(state, state.local_player_nation, target);
 		is_concession = false;
+		refresh_tribute_candidates(state);
 
 		if(state.world.war_get_primary_attacker(war) == state.local_player_nation && state.world.war_get_primary_defender(war) == target) {
 			for(auto wg : state.world.war_get_wargoals_attached(war)) {
@@ -365,7 +509,33 @@ public:
 			return message_result::consumed;
 		} else if(payload.holds_type<element_selection_wrapper<bool>>()) {
 			is_concession = any_cast<element_selection_wrapper<bool>>(payload).data;
+			tribute_index = -1;
+			refresh_tribute_candidates(state);
 			impl_on_update(state);
+			return message_result::consumed;
+		} else if(payload.holds_type<cycle_tribute_cmd>()) {
+			int8_t delta = any_cast<cycle_tribute_cmd>(payload).delta;
+			refresh_tribute_candidates(state);
+			int32_t total_slots = int32_t(tribute_candidates.size()) + 1; // index -1 is "Ninguno"
+			if(total_slots > 1) {
+				int32_t shifted = tribute_index + 1; // 0..N
+				shifted = (shifted + delta + total_slots) % total_slots;
+				tribute_index = shifted - 1;
+			} else {
+				tribute_index = -1;
+			}
+			impl_on_update(state);
+			return message_result::consumed;
+		} else if(payload.holds_type<toggle_dynamic_disarm_cmd>()) {
+			demand_disarmament = !demand_disarmament;
+			impl_on_update(state);
+			return message_result::consumed;
+		} else if(payload.holds_type<dynamic_peace_state>()) {
+			auto target = retrieve<dcon::nation_id>(state, parent);
+			dcon::nation_id dyn_loser = is_concession ? state.local_player_nation : target;
+			auto cid = get_selected_tribute();
+			float amt = cid ? economy::compute_reparation_tribute_amount(state, dyn_loser, cid) : 0.0f;
+			payload.emplace<dynamic_peace_state>(dynamic_peace_state{ cid, amt, demand_disarmament, is_concession });
 			return message_result::consumed;
 		} else if(payload.holds_type<bool>()) {
 			payload.emplace<bool>(is_concession);
@@ -404,12 +574,17 @@ public:
 				}
 			}
 
+			total += get_dynamic_cost();
 			payload.emplace<offer_cost>(offer_cost{total});
 			return message_result::consumed;
 		} else if(payload.holds_type<send_offer>()) {
 			auto target = retrieve<dcon::nation_id>(state, parent);
 			auto war = military::find_war_between(state, state.local_player_nation, target);
 			command::start_peace_offer(state, state.local_player_nation, target, war, is_concession);
+			auto sel_tribute = get_selected_tribute();
+			if(sel_tribute || demand_disarmament) {
+				command::set_peace_dynamic_terms(state, state.local_player_nation, sel_tribute, demand_disarmament);
+			}
 			bool attacker_filter = (military::is_attacker(state, war, state.local_player_nation) != is_concession);
 			for(auto& twg : wargoals) {
 				if(twg.added) {
@@ -459,6 +634,18 @@ public:
 					if(wg.get_added_by() == target && (wg.get_target_nation() == state.local_player_nation || state.local_player_nation == prime_attacker || state.local_player_nation == prime_defender)) {
 						my_po_target += wg_value;
 					}
+				}
+			}
+
+			int32_t dyn_cost = get_dynamic_cost();
+			if(dyn_cost > 0) {
+				overall_po_value += dyn_cost;
+				if(!is_concession) {
+					target_personal_po_value += dyn_cost;
+					potential_peace_score_against += dyn_cost;
+				} else {
+					my_side_against_target += dyn_cost;
+					my_po_target += dyn_cost;
 				}
 			}
 
